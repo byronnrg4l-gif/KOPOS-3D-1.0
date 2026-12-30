@@ -129,3 +129,20 @@ export function playMidnaPurr() {
   tone(260, 340, 0.14, 'triangle', 0.09, 0);
   tone(380, 480, 0.18, 'sine', 0.08, 0.1);
 }
+
+export function playPropBreak() {
+  tone(420, 140, 0.11, 'square', 0.075, 0);
+  tone(640, 260, 0.09, 'triangle', 0.085, 0.03);
+  tone(290, 110, 0.13, 'sawtooth', 0.055, 0.06);
+}
+
+export function playBushRustle() {
+  tone(190, 260, 0.08, 'triangle', 0.05, 0);
+  tone(280, 170, 0.1, 'sine', 0.045, 0.05);
+}
+
+export function playKidBounce() {
+  tone(180, 310, 0.12, 'sine', 0.085, 0);
+  tone(150, 240, 0.1, 'triangle', 0.06, 0.14);
+}
+

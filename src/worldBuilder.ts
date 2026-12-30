@@ -82,7 +82,10 @@ export interface FamilyEntity {
   kidX: number;
   kidZ: number;
   kidTumbleTimer: number;
+  kidTumbleAge: number;
   kidTumbleAngle: number;
+  kidRollDir: number;
+  kidBouncePlayed: boolean;
   kidKnockedOnce: boolean;
   lollipop: THREE.Group;
   carriedLollipop: THREE.Group;
@@ -138,9 +141,49 @@ export interface ExtraKidAnim {
   x: number;
   z: number;
   tumbleTimer: number;
+  tumbleAge: number;
   tumbleAngle: number;
+  rollDir: number;
+  bouncePlayed: boolean;
   knockedOnce: boolean;
   angle: number;
+}
+
+export interface HidingBush {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  group: THREE.Group;
+  rustle: number;
+}
+
+export type BreakableKind = 'pot' | 'crate' | 'amphora';
+
+export interface BreakableProp {
+  id: number;
+  kind: BreakableKind;
+  x: number;
+  y: number;
+  z: number;
+  radius: number;
+  group: THREE.Group;
+  intactGroup: THREE.Group;
+  debrisGroup: THREE.Group;
+  broken: boolean;
+  animT: number;
+  shards: Array<{
+    mesh: THREE.Mesh;
+    vx: number;
+    vy: number;
+    vz: number;
+    rx: number;
+    ry: number;
+    ox: number;
+    oy: number;
+    oz: number;
+  }>;
 }
 
 export interface DoveEntity {
@@ -150,7 +193,7 @@ export interface DoveEntity {
   leftWing: THREE.Mesh;
   rightWing: THREE.Mesh;
   ring: THREE.Mesh;
-  waypoints: Array<[number, number, number]>; // [x, topY, z]
+  waypoints: Array<[number, number, number]>;
   stepIndex: number;
   x: number;
   y: number;
@@ -221,6 +264,8 @@ export interface WorldRefs {
   caretakers: CaretakerRig[];
   families: FamilyEntity[];
   guardDogs: GuardDogEntity[];
+  hidingBushes: HidingBush[];
+  breakables: BreakableProp[];
   doves: DoveEntity[];
   midna: MidnaRig;
   stars: StarEntity[];
@@ -230,12 +275,14 @@ export interface WorldRefs {
   cleanup: () => void;
 }
 
-export const NEVA_POS = { x: 4.4, z: -16.8 };
+// Expanded Plaza de Pisco Elqui constants!
+export const NEVA_POS = { x: 4.9, z: -20.0 };
 export const MIDNA_TREE_POS = { x: -3.4, z: 11.2 };
-export const STAIR_START_Z = -17.5;
-export const STAIR_END_Z = -21.5;
-export const TERRACE_END_Z = -34.5;
-export const OUTER_WALL_RADIUS = 18.7;
+export const STAIR_START_Z = -21.6;
+export const STAIR_END_Z = -25.6;
+export const TERRACE_END_Z = -41.4;
+export const TERRACE_HALF_W = 9.2;
+export const OUTER_WALL_RADIUS = 22.6;
 
 export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   const matCache = new Map<string, THREE.MeshLambertMaterial>();
@@ -272,79 +319,218 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const platforms: PlatformBox[] = [];
   const texturesToDispose: THREE.Texture[] = [];
+  const customMatsToDispose: THREE.Material[] = [];
 
   // =========================================================================
-  // EXPANDED VALLEY GROUND & WIDE OUTER PROMENADE
+  // PROCEDURAL GROUND & PAVING TEXTURES
   // =========================================================================
-  mesh(box(128, 1, 128), 0xc8af82, 0, -0.5, 0);
-  const grassApron = mesh(new THREE.CylinderGeometry(20.4, 21.0, 0.04, 24), 0x8da85d, 0, -0.01, 0);
+  const makeRepeatingTex = (
+    size: number,
+    repeatX: number,
+    repeatY: number,
+    draw: (ctx: CanvasRenderingContext2D, s: number) => void,
+  ) => {
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+    if (ctx) draw(ctx, size);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.repeat.set(repeatX, repeatY);
+    texturesToDispose.push(tex);
+    return tex;
+  };
+
+  // Warm Elqui Valley earth & meadow flecks
+  const valleyTex = makeRepeatingTex(128, 28, 28, (ctx, s) => {
+    ctx.fillStyle = '#c8ae81';
+    ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 48; i++) {
+      const px = ((i * 37) % s);
+      const py = ((i * 59) % s);
+      ctx.fillStyle = i % 3 === 0 ? '#b79a6b' : i % 3 === 1 ? '#d4be96' : '#a4ab69';
+      ctx.fillRect(px, py, 8 + (i % 6), 6 + (i % 5));
+    }
+    ctx.fillStyle = 'rgba(130, 102, 62, 0.25)';
+    for (let i = 0; i < 90; i++) {
+      ctx.fillRect((i * 23) % s, (i * 41) % s, 3, 3);
+    }
+  });
+
+  // Rich lawn grass texture for the park apron
+  const grassTex = makeRepeatingTex(128, 12, 12, (ctx, s) => {
+    ctx.fillStyle = '#7ea352';
+    ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 65; i++) {
+      ctx.fillStyle = i % 3 === 0 ? '#6e9344' : i % 3 === 1 ? '#91b462' : '#73984a';
+      ctx.fillRect((i * 29) % s, (i * 53) % s, 10 + (i % 7), 8 + (i % 6));
+    }
+    ctx.fillStyle = 'rgba(255, 244, 195, 0.16)';
+    for (let i = 0; i < 20; i++) {
+      ctx.fillRect((i * 43) % s, (i * 67) % s, 3, 3);
+    }
+  });
+
+  // Warm stone cobblestone texture for plaza & promenades
+  const stoneTex = makeRepeatingTex(128, 11, 11, (ctx, s) => {
+    ctx.fillStyle = '#c5b79f';
+    ctx.fillRect(0, 0, s, s);
+    const rows = 4;
+    const cols = 4;
+    const cw = s / cols;
+    const ch = s / rows;
+    for (let r = 0; r < rows; r++) {
+      const off = r % 2 === 0 ? 0 : cw / 2;
+      for (let c = -1; c <= cols; c++) {
+        const shade = (r * 7 + c * 11) % 3;
+        ctx.fillStyle = shade === 0 ? '#e3d7c0' : shade === 1 ? '#d8cab0' : '#eadfcb';
+        ctx.fillRect(c * cw + off + 2, r * ch + 2, cw - 4, ch - 4);
+      }
+    }
+  });
+
+  // Terracotta tile pattern for cross-walkways
+  const tileTex = makeRepeatingTex(128, 3, 24, (ctx, s) => {
+    ctx.fillStyle = '#8f523a';
+    ctx.fillRect(0, 0, s, s);
+    for (let r = 0; r < 4; r++) {
+      for (let c = 0; c < 4; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#be7655' : '#b16949';
+        ctx.fillRect(c * 32 + 2, r * 32 + 2, 28, 28);
+      }
+    }
+  });
+
+  // Soil mulch texture for flowerbeds
+  const soilTex = makeRepeatingTex(64, 3, 2, (ctx, s) => {
+    ctx.fillStyle = '#62462d';
+    ctx.fillRect(0, 0, s, s);
+    for (let i = 0; i < 40; i++) {
+      ctx.fillStyle = i % 2 === 0 ? '#4e3622' : '#7a593b';
+      ctx.fillRect((i * 19) % s, (i * 31) % s, 5, 4);
+    }
+  });
+
+  const valleyMat = new THREE.MeshLambertMaterial({ map: valleyTex });
+  const grassMat = new THREE.MeshLambertMaterial({ map: grassTex });
+  const stoneMat = new THREE.MeshLambertMaterial({ map: stoneTex });
+  const tileMat = new THREE.MeshLambertMaterial({ map: tileTex });
+  const soilMat = new THREE.MeshLambertMaterial({ map: soilTex });
+  customMatsToDispose.push(valleyMat, grassMat, stoneMat, tileMat, soilMat);
+
+  // =========================================================================
+  // EXPANDED VALLEY GROUND, DOUBLE GARDEN RINGS & TEXTURED PROMENADES
+  // =========================================================================
+  const groundMesh = new THREE.Mesh(box(156, 1, 156), valleyMat);
+  groundMesh.position.set(0, -0.5, 0);
+  groundMesh.receiveShadow = true;
+  scene.add(groundMesh);
+
+  const grassApron = new THREE.Mesh(new THREE.CylinderGeometry(24.8, 25.4, 0.04, 28), grassMat);
+  grassApron.position.set(0, -0.01, 0);
   grassApron.receiveShadow = true;
+  scene.add(grassApron);
 
-  const outerPromenade = mesh(new THREE.CylinderGeometry(18.4, 18.6, 0.06, 20), 0xd4c3a4, 0, 0.01, 0);
+  // Wide outer promenade right inside the perimeter wall
+  const outerPromenade = new THREE.Mesh(new THREE.CylinderGeometry(22.2, 22.4, 0.06, 28), stoneMat);
+  outerPromenade.position.set(0, 0.01, 0);
   outerPromenade.receiveShadow = true;
-  const outerTrim = mesh(new THREE.RingGeometry(17.7, 18.15, 24), 0xb9785a, 0, 0.048, 0);
-  outerTrim.rotation.x = -Math.PI / 2;
-  outerTrim.castShadow = false;
-  const innerTrim = mesh(new THREE.RingGeometry(13.0, 13.35, 24), 0xb9785a, 0, 0.049, 0);
-  innerTrim.rotation.x = -Math.PI / 2;
-  innerTrim.castShadow = false;
+  scene.add(outerPromenade);
 
-  const innerPlaza = mesh(new THREE.CylinderGeometry(8.5, 8.7, 0.1, 8), 0xe1d4bd, 0, 0.04, 0);
+  // Grass bed band for the NEW 2nd outer garden ring (r ~ 15.2..18.6)
+  const outerGardenBand = new THREE.Mesh(new THREE.RingGeometry(15.0, 18.8, 28), grassMat);
+  outerGardenBand.rotation.x = -Math.PI / 2;
+  outerGardenBand.position.set(0, 0.044, 0);
+  outerGardenBand.receiveShadow = true;
+  scene.add(outerGardenBand);
+
+  // Grass bed band for the inner garden ring (r ~ 8.7..13.0)
+  const innerGardenBand = new THREE.Mesh(new THREE.RingGeometry(8.6, 13.0, 24), grassMat);
+  innerGardenBand.rotation.x = -Math.PI / 2;
+  innerGardenBand.position.set(0, 0.045, 0);
+  innerGardenBand.receiveShadow = true;
+  scene.add(innerGardenBand);
+
+  // Decorative terracotta rings framing walkways
+  const addTrimRing = (rIn: number, rOut: number, y: number) => {
+    const r = mesh(new THREE.RingGeometry(rIn, rOut, 28), 0xb9785a, 0, y, 0);
+    r.rotation.x = -Math.PI / 2;
+    r.castShadow = false;
+  };
+  addTrimRing(21.6, 22.0, 0.048);
+  addTrimRing(18.65, 19.0, 0.049);
+  addTrimRing(14.85, 15.18, 0.049);
+  addTrimRing(12.85, 13.18, 0.05);
+
+  const innerPlaza = new THREE.Mesh(new THREE.CylinderGeometry(8.5, 8.7, 0.1, 8), stoneMat);
+  innerPlaza.position.set(0, 0.04, 0);
   innerPlaza.rotation.y = Math.PI / 8;
+  innerPlaza.receiveShadow = true;
+  scene.add(innerPlaza);
 
   const centerRing = mesh(new THREE.CylinderGeometry(4.0, 4.1, 0.12, 16), 0xcfc1a8, 0, 0.05, 0);
   centerRing.receiveShadow = true;
 
-  mesh(box(2.6, 0.13, 39.0), 0xb9785a, 0, 0.065, 0);
-  mesh(box(39.0, 0.13, 2.6), 0xb9785a, 0, 0.068, 0);
-  for (const s of [-1.38, 1.38]) {
-    mesh(box(0.16, 0.145, 38.8), 0xeae0ce, s, 0.072, 0);
-    mesh(box(38.8, 0.145, 0.16), 0xeae0ce, 0, 0.074, s);
+  // Textured terracotta cross-walkways reaching all 4 gates
+  const nsWalk = new THREE.Mesh(box(2.7, 0.13, 47.0), tileMat);
+  nsWalk.position.set(0, 0.065, 0);
+  nsWalk.receiveShadow = true;
+  scene.add(nsWalk);
+  const ewWalk = new THREE.Mesh(box(47.0, 0.13, 2.7), tileMat);
+  ewWalk.position.set(0, 0.068, 0);
+  ewWalk.receiveShadow = true;
+  scene.add(ewWalk);
+  for (const s of [-1.42, 1.42]) {
+    mesh(box(0.16, 0.145, 46.8), 0xeae0ce, s, 0.072, 0);
+    mesh(box(46.8, 0.145, 0.16), 0xeae0ce, 0, 0.074, s);
   }
 
   // =========================================================================
-  // LOW STONE & ADOBE WALL ENCIRCLING THE PLAZA (4 ENTRANCES)
+  // LOW STONE & ADOBE WALL ENCIRCLING THE EXPANDED PLAZA (4 ENTRANCES)
   // =========================================================================
   const wallGroup = new THREE.Group();
   scene.add(wallGroup);
   const wallHeight = 0.68;
-  const segCount = 32;
+  const segCount = 36;
   for (let i = 0; i < segCount; i++) {
     const a = ((i + 0.5) / segCount) * Math.PI * 2;
     const wx = Math.sin(a) * OUTER_WALL_RADIUS;
     const wz = Math.cos(a) * OUTER_WALL_RADIUS;
-    const distN = Math.abs(wx) < 2.9 && wz < -14;
-    const distS = Math.abs(wx) < 2.9 && wz > 14;
-    const distE = Math.abs(wz) < 2.9 && wx > 14;
-    const distW = Math.abs(wz) < 2.9 && wx < -14;
+    const distN = Math.abs(wx) < 3.1 && wz < -18;
+    const distS = Math.abs(wx) < 3.1 && wz > 18;
+    const distE = Math.abs(wz) < 3.1 && wx > 18;
+    const distW = Math.abs(wz) < 3.1 && wx < -18;
     if (distN || distS || distE || distW) continue;
     const seg = new THREE.Group();
     seg.position.set(wx, 0, wz);
     seg.rotation.y = a;
     wallGroup.add(seg);
-    mesh(box(3.55, wallHeight, 0.52), 0xe8d9be, 0, wallHeight / 2, 0, seg);
-    mesh(box(3.7, 0.12, 0.66), 0xb86d4c, 0, wallHeight + 0.04, 0, seg);
-    mesh(box(3.62, 0.18, 0.62), 0x9c9284, 0, 0.09, 0, seg);
+    mesh(box(3.85, wallHeight, 0.52), 0xe8d9be, 0, wallHeight / 2, 0, seg);
+    mesh(box(4.0, 0.12, 0.66), 0xb86d4c, 0, wallHeight + 0.04, 0, seg);
+    mesh(box(3.92, 0.18, 0.62), 0x9c9284, 0, 0.09, 0, seg);
   }
 
   const gatePillars: Array<[number, number]> = [
-    [-2.55, 18.6],
-    [2.55, 18.6],
-    [-2.55, -18.6],
-    [2.55, -18.6],
-    [18.6, -2.55],
-    [18.6, 2.55],
-    [-18.6, -2.55],
-    [-18.6, 2.55],
+    [-2.75, 22.5],
+    [2.75, 22.5],
+    [-2.75, -22.5],
+    [2.75, -22.5],
+    [22.5, -2.75],
+    [22.5, 2.75],
+    [-22.5, -2.75],
+    [-22.5, 2.75],
   ];
   const flowerPotsCols = [0xe04868, 0xf27d3b, 0x9b54c2, 0xee4c4c];
   gatePillars.forEach(([px, pz], idx) => {
-    mesh(box(0.82, 1.15, 0.82), 0xdfd0b4, px, 0.57, pz, wallGroup);
-    mesh(box(0.98, 0.16, 0.98), 0xa8583c, px, 1.2, pz, wallGroup);
-    mesh(new THREE.CylinderGeometry(0.28, 0.2, 0.28, 7), 0xb85e3c, px, 1.42, pz, wallGroup);
-    mesh(new THREE.IcosahedronGeometry(0.26, 0), 0x3b7a37, px, 1.66, pz, wallGroup);
-    mesh(new THREE.IcosahedronGeometry(0.13, 0), flowerPotsCols[idx % 4], px + 0.12, 1.82, pz, wallGroup);
-    mesh(new THREE.IcosahedronGeometry(0.12, 0), flowerPotsCols[(idx + 1) % 4], px - 0.11, 1.8, pz + 0.08, wallGroup);
+    mesh(box(0.86, 1.18, 0.86), 0xf4efe4, px, 0.59, pz, wallGroup);
+    mesh(box(1.02, 0.16, 1.02), 0x265fa8, px, 1.24, pz, wallGroup);
+    mesh(new THREE.CylinderGeometry(0.28, 0.2, 0.28, 7), 0xb85e3c, px, 1.46, pz, wallGroup);
+    mesh(new THREE.IcosahedronGeometry(0.26, 0), 0x3b7a37, px, 1.7, pz, wallGroup);
+    mesh(new THREE.IcosahedronGeometry(0.13, 0), flowerPotsCols[idx % 4], px + 0.12, 1.86, pz, wallGroup);
+    mesh(new THREE.IcosahedronGeometry(0.12, 0), flowerPotsCols[(idx + 1) % 4], px - 0.11, 1.84, pz + 0.08, wallGroup);
   });
 
   // =========================================================================
@@ -365,6 +551,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     transparent: true,
     opacity: 0.9,
   });
+  customMatsToDispose.push(waterMat);
   const waterSurface = new THREE.Mesh(new THREE.CylinderGeometry(1.86, 1.86, 0.08, 12), waterMat);
   waterSurface.position.set(0, 0.57, 0);
   waterSurface.receiveShadow = true;
@@ -389,6 +576,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       side: THREE.DoubleSide,
       depthWrite: false,
     });
+    customMatsToDispose.push(rMat);
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.28, 0.36, 16), rMat);
     ring.rotation.x = -Math.PI / 2;
     ring.position.set(0, 0.635, 0);
@@ -398,6 +586,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const dropGeo = new THREE.SphereGeometry(0.065, 5, 4);
   const dropMat = new THREE.MeshBasicMaterial({ color: 0xe3f8ff, transparent: true, opacity: 0.88 });
+  customMatsToDispose.push(dropMat);
   const droplets: FountainAnim['droplets'] = [];
   for (let i = 0; i < 24; i++) {
     const tier = i < 8 ? 0 : 1;
@@ -438,142 +627,401 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   for (let i = 0; i < 4; i++) {
     const a = ((i * 90 + 45) * Math.PI) / 180;
-    for (const lr of [8.2, 17.3]) {
+    for (const lr of [8.2, 14.9, 21.1]) {
       const lx = Math.sin(a) * lr;
       const lz = Math.cos(a) * lr;
-      mesh(new THREE.CylinderGeometry(0.075, 0.11, 2.85, 6), 0x2b2f33, lx, 1.42, lz);
-      mesh(new THREE.CylinderGeometry(0.2, 0.14, 0.1, 6), 0x2b2f33, lx, 2.75, lz);
-      mesh(ball(0.24, 8, 6), 0xfff0b2, lx, 2.98, lz, scene, 0x4b3f1c);
+      mesh(new THREE.CylinderGeometry(0.075, 0.11, 2.95, 6), 0x262b30, lx, 1.47, lz);
+      mesh(new THREE.CylinderGeometry(0.22, 0.14, 0.1, 6), 0x262b30, lx, 2.84, lz);
+      mesh(ball(0.25, 8, 6), 0xfff0b2, lx, 3.08, lz, scene, 0x4b3f1c);
     }
   }
 
   // =========================================================================
-  // LUSH VEGETATION (ROSES, JACARANDAS, CYPRESS, LAVENDER, BOUGAINVILLEA)
+  // SCULPTED 3D TREE BUILDERS (MULTI-BRANCHED, LAYERED LOW-POLY FOLIAGE!)
   // =========================================================================
-  const roseColors = [0xd6364f, 0xee6c82, 0xf7b2bd, 0xf5c84c, 0xfbf4ec, 0xc75bd6];
+  const makeShadeTree = (x: number, z: number, scale = 1.0, seed = 0) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.04, z);
+    g.scale.setScalar(scale);
+    g.rotation.y = seed * 1.1;
+    scene.add(g);
+
+    // Flared roots
+    for (let i = 0; i < 4; i++) {
+      const ra = (i / 4) * Math.PI * 2 + seed * 0.4;
+      const root = mesh(cone(0.2, 0.65, 5), 0x5c3c24, Math.cos(ra) * 0.25, 0.14, Math.sin(ra) * 0.25, g);
+      root.rotation.z = -Math.cos(ra) * 0.65;
+      root.rotation.x = Math.sin(ra) * 0.65;
+    }
+    // Lower trunk + upper slightly curved trunk
+    mesh(new THREE.CylinderGeometry(0.28, 0.4, 1.7, 7), 0x6b472b, 0, 0.85, 0, g);
+    const upper = mesh(new THREE.CylinderGeometry(0.18, 0.28, 1.4, 7), 0x754e30, 0.06, 2.2, -0.05, g);
+    upper.rotation.z = -0.1;
+
+    // 3 sculpted forked branches
+    const branches: Array<[number, number, number, number, number]> = [
+      [0.45, 2.55, 0.2, -0.55, 0.25],
+      [-0.45, 2.45, -0.22, 0.58, -0.28],
+      [0.05, 2.65, -0.45, 0.1, -0.6],
+    ];
+    for (const [bx, by, bz, rz, rx] of branches) {
+      const br = mesh(new THREE.CylinderGeometry(0.08, 0.14, 1.25, 6), 0x6b472b, bx, by, bz, g);
+      br.rotation.z = rz;
+      br.rotation.x = rx;
+    }
+
+    // Layered multi-cluster canopy with sunlit highlights
+    const greens = [0x346b2c, 0x458538, 0x569c42, 0x6eb04d];
+    const clusters: Array<[number, number, number, number, number, number, number]> = [
+      [0, 3.65, 0, 1.45, 1.0, 1.4, greens[1]],
+      [0.95, 3.25, 0.48, 1.05, 0.78, 1.0, greens[0]],
+      [-0.95, 3.15, -0.38, 1.02, 0.78, 0.98, greens[2]],
+      [0.12, 3.3, -0.95, 0.95, 0.74, 0.95, greens[0]],
+      [-0.2, 4.25, 0.2, 1.0, 0.72, 0.96, greens[3]],
+    ];
+    for (const [cx, cy, cz, sx, sy, sz, col] of clusters) {
+      const cl = mesh(new THREE.IcosahedronGeometry(1.0, 0), col, cx, cy, cz, g);
+      cl.scale.set(sx, sy, sz);
+    }
+  };
+
+  const makeJacarandaTree = (x: number, z: number, scale = 1.0, seed = 0) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.04, z);
+    g.scale.setScalar(scale);
+    g.rotation.y = seed * 0.9;
+    scene.add(g);
+
+    for (let i = 0; i < 4; i++) {
+      const ra = (i / 4) * Math.PI * 2 + 0.3;
+      const root = mesh(cone(0.18, 0.6, 5), 0x5a4134, Math.cos(ra) * 0.24, 0.12, Math.sin(ra) * 0.24, g);
+      root.rotation.z = -Math.cos(ra) * 0.65;
+      root.rotation.x = Math.sin(ra) * 0.65;
+    }
+    mesh(new THREE.CylinderGeometry(0.24, 0.36, 1.9, 7), 0x674b3d, 0, 0.95, 0, g);
+    const brs: Array<[number, number, number, number, number]> = [
+      [0.52, 2.35, 0.28, -0.68, 0.32],
+      [-0.55, 2.3, -0.25, 0.65, -0.35],
+      [0.12, 2.55, -0.5, -0.1, -0.65],
+    ];
+    for (const [bx, by, bz, rz, rx] of brs) {
+      const br = mesh(new THREE.CylinderGeometry(0.08, 0.13, 1.45, 6), 0x674b3d, bx, by, bz, g);
+      br.rotation.z = rz;
+      br.rotation.x = rx;
+    }
+    const blooms = [0x6e4eb5, 0x8a6bd4, 0xa58ae6, 0xb89ef0];
+    const puffs: Array<[number, number, number, number, number, number, number]> = [
+      [0, 3.6, 0, 1.65, 0.72, 1.55, blooms[1]],
+      [1.05, 3.25, 0.52, 1.15, 0.58, 1.1, blooms[2]],
+      [-1.1, 3.2, -0.45, 1.1, 0.56, 1.05, blooms[0]],
+      [0.2, 3.35, -1.0, 1.05, 0.55, 1.0, blooms[2]],
+      [-0.18, 4.05, 0.25, 1.12, 0.5, 1.08, blooms[3]],
+    ];
+    for (const [cx, cy, cz, sx, sy, sz, col] of puffs) {
+      const cl = mesh(new THREE.IcosahedronGeometry(1.0, 0), col, cx, cy, cz, g);
+      cl.scale.set(sx, sy, sz);
+    }
+    // Fallen lilac petals around the trunk
+    for (let p = 0; p < 7; p++) {
+      const pa = (p / 7) * Math.PI * 2 + seed;
+      const pr = 0.75 + (p % 3) * 0.42;
+      mesh(box(0.24, 0.03, 0.18), p % 2 === 0 ? 0xa58ae6 : 0xc0a6f5, Math.cos(pa) * pr, 0.05, Math.sin(pa) * pr, g);
+    }
+  };
+
+  const makeCypressTree = (x: number, z: number, scale = 1.0) => {
+    const g = new THREE.Group();
+    g.position.set(x, 0.04, z);
+    g.scale.setScalar(scale);
+    scene.add(g);
+    mesh(new THREE.CylinderGeometry(0.18, 0.26, 1.4, 6), 0x5f3f26, 0, 0.7, 0, g);
+    mesh(cone(1.05, 2.5, 7), 0x26542e, 0, 2.25, 0, g);
+    mesh(cone(0.88, 2.4, 7), 0x31693a, 0, 3.55, 0, g).rotation.y = 0.45;
+    mesh(cone(0.68, 2.2, 7), 0x3e7d47, 0, 4.75, 0, g).rotation.y = 0.9;
+    mesh(cone(0.42, 1.6, 7), 0x4c9154, 0, 5.85, 0, g).rotation.y = 1.3;
+  };
+
+  // Clear-zone list so neither garden beds nor ring trees ever bury Midna, Neva, or Families!
+  const familyConfigs: Array<{
+    colorName: string;
+    bagColor: number;
+    shirtColor: number;
+    kidShirt: number;
+    candyColor: number;
+    kidX: number;
+    kidZ: number;
+    parentX: number;
+    parentZ: number;
+    benchX: number;
+    benchZ: number;
+    benchRot: number;
+    item2Kind: 'hat' | 'thermos' | 'basket';
+    item2Label: string;
+  }> = [
+    {
+      colorName: 'rojo',
+      bagColor: 0xd94343,
+      shirtColor: 0xb83b3b,
+      kidShirt: 0xf27d9b,
+      candyColor: 0xff4fa3,
+      kidX: -10.8,
+      kidZ: 17.6,
+      parentX: -9.6,
+      parentZ: 16.4,
+      benchX: -15.4,
+      benchZ: 14.2,
+      benchRot: 0.72,
+      item2Kind: 'hat',
+      item2Label: 'sombrero rojo',
+    },
+    {
+      colorName: 'azul',
+      bagColor: 0x3275c7,
+      shirtColor: 0x2b5e9c,
+      kidShirt: 0x62c1e5,
+      candyColor: 0x38e0b6,
+      kidX: 16.2,
+      kidZ: 13.0,
+      parentX: 14.9,
+      parentZ: 11.9,
+      benchX: 19.2,
+      benchZ: 7.8,
+      benchRot: -1.18,
+      item2Kind: 'thermos',
+      item2Label: 'termo azul',
+    },
+    {
+      colorName: 'morado',
+      bagColor: 0x8b46b5,
+      shirtColor: 0x6f3991,
+      kidShirt: 0xf7b84b,
+      candyColor: 0xff8a2b,
+      kidX: 17.4,
+      kidZ: -28.0,
+      parentX: 16.0,
+      parentZ: -26.6,
+      benchX: 13.4,
+      benchZ: -23.4,
+      benchRot: -0.78,
+      item2Kind: 'basket',
+      item2Label: 'canasta morada',
+    },
+  ];
+
+  const isNearReserved = (x: number, z: number, pad: number) => {
+    if (Math.hypot(x - MIDNA_TREE_POS.x, z - MIDNA_TREE_POS.z) < pad + 1.8) return true;
+    if (Math.hypot(x - NEVA_POS.x, z - NEVA_POS.z) < pad + 1.5) return true;
+    for (const f of familyConfigs) {
+      if (Math.hypot(x - f.kidX, z - f.kidZ) < pad + 0.8) return true;
+      if (Math.hypot(x - f.benchX, z - f.benchZ) < pad + 0.8) return true;
+    }
+    return false;
+  };
+
+  // =========================================================================
+  // DOUBLE LAYER OF LUSH ROSE & FLOWER GARDENS + RICH VEGETATION!
+  // =========================================================================
+  const roseColors = [0xd6364f, 0xee6c82, 0xf7b2bd, 0xf5c84c, 0xfbf4ec, 0xc75bd6, 0xf27d3b];
   const bushGeo = new THREE.IcosahedronGeometry(0.55, 0);
   const roseGeo = new THREE.IcosahedronGeometry(0.14, 0);
+  const tuftGeo = cone(0.24, 0.44, 5);
+
+  const buildFlowerBed = (gx: number, gz: number, rotY: number, width: number, seed: number) => {
+    const bed = new THREE.Group();
+    bed.position.set(gx, 0.08, gz);
+    bed.rotation.y = rotY;
+    scene.add(bed);
+    const soil = new THREE.Mesh(box(width, 0.22, 2.35), soilMat);
+    soil.position.set(0, 0.11, 0);
+    soil.receiveShadow = true;
+    bed.add(soil);
+    mesh(box(width + 0.24, 0.26, 0.22), 0xa89f91, 0, 0.13, -1.18, bed);
+    mesh(box(width + 0.24, 0.26, 0.22), 0xa89f91, 0, 0.13, 1.18, bed);
+
+    const count = Math.max(3, Math.round(width / 1.05));
+    for (let r = 0; r < count; r++) {
+      const rx = -width * 0.36 + (count === 1 ? 0 : (r / (count - 1)) * (width * 0.72));
+      const rz = r % 2 === 0 ? 0.3 : -0.28;
+      const bush = mesh(bushGeo, r % 2 === 0 ? 0x3b7a37 : 0x4b8f42, rx, 0.44, rz, bed);
+      bush.scale.set(1.08, 0.88, 0.98);
+      for (let f = 0; f < 5; f++) {
+        const fa = (f / 5) * Math.PI * 2 + r + seed;
+        const col = roseColors[(seed + r + f) % roseColors.length];
+        mesh(roseGeo, col, rx + Math.cos(fa) * 0.32, 0.72 + (f % 2) * 0.14, rz + Math.sin(fa) * 0.3, bed);
+      }
+    }
+    for (let lx = -width * 0.38; lx <= width * 0.38 + 0.01; lx += 1.05) {
+      mesh(tuftGeo, seed % 2 === 0 ? 0x8e6cc4 : 0xe8a838, lx, 0.38, 0.9, bed);
+      mesh(tuftGeo, seed % 2 === 0 ? 0x5c9c4e : 0xa078d4, lx, 0.36, -0.9, bed);
+    }
+  };
 
   for (let q = 0; q < 4; q++) {
     const baseAngle = q * (Math.PI / 2) + Math.PI / 4;
+
+    // LAYER 1: Inner rose garden beds (r = 10.6)
     for (let s = -1; s <= 1; s++) {
       const a = baseAngle + s * 0.29;
-      const bedR = 10.6;
-      const gx = Math.sin(a) * bedR;
-      const gz = Math.cos(a) * bedR;
-      if (
-        Math.hypot(gx - MIDNA_TREE_POS.x, gz - MIDNA_TREE_POS.z) < 3.4 ||
-        Math.hypot(gx - NEVA_POS.x, gz - NEVA_POS.z) < 3.4
-      ) {
-        continue;
-      }
-      const bed = new THREE.Group();
-      bed.position.set(gx, 0.08, gz);
-      bed.rotation.y = a;
-      scene.add(bed);
-      mesh(box(3.3, 0.22, 2.55), 0x6b4f35, 0, 0.11, 0, bed);
-      mesh(box(3.55, 0.26, 0.22), 0xa89f91, 0, 0.13, -1.28, bed);
-      mesh(box(3.55, 0.26, 0.22), 0xa89f91, 0, 0.13, 1.28, bed);
-      for (let r = 0; r < 3; r++) {
-        const rx = -1.05 + r * 1.05;
-        const rz = r % 2 === 0 ? 0.35 : -0.32;
-        const bush = mesh(bushGeo, r % 2 === 0 ? 0x3b7a37 : 0x4b8f42, rx, 0.44, rz, bed);
-        bush.scale.set(1.08, 0.88, 0.98);
-        for (let f = 0; f < 5; f++) {
-          const fa = (f / 5) * Math.PI * 2 + r + q;
-          const col = roseColors[(q + r + f) % roseColors.length];
-          mesh(
-            roseGeo,
-            col,
-            rx + Math.cos(fa) * 0.32,
-            0.72 + (f % 2) * 0.14,
-            rz + Math.sin(fa) * 0.3,
-            bed,
-          );
-        }
-      }
-      for (const lx of [-1.2, 0, 1.2]) {
-        mesh(cone(0.22, 0.42, 5), 0x8e6cc4, lx, 0.38, 0.98, bed);
+      const gx = Math.sin(a) * 10.6;
+      const gz = Math.cos(a) * 10.6;
+      if (!isNearReserved(gx, gz, 2.5)) {
+        buildFlowerBed(gx, gz, a, 3.2, q + s + 4);
       }
     }
 
+    // Inner ring sculpted trees (r = 12.1)
     for (const dt of [-0.36, 0.36]) {
       const ta = baseAngle + dt;
-      const tr = 12.1;
-      const tx = Math.sin(ta) * tr;
-      const tz = Math.cos(ta) * tr;
-      if (
-        Math.hypot(tx - MIDNA_TREE_POS.x, tz - MIDNA_TREE_POS.z) < 5.6 ||
-        Math.hypot(tx - NEVA_POS.x, tz - NEVA_POS.z) < 4.5
-      ) {
-        continue;
+      const tx = Math.sin(ta) * 12.1;
+      const tz = Math.cos(ta) * 12.1;
+      if (isNearReserved(tx, tz, 3.6)) continue;
+      if ((q === 0 && dt < 0) || (q === 2 && dt > 0)) {
+        makeJacarandaTree(tx, tz, 0.92, q + dt);
+      } else {
+        makeShadeTree(tx, tz, 0.88, q + dt);
       }
-      mesh(new THREE.CylinderGeometry(0.24, 0.34, 2.35, 6), 0x764f30, tx, 1.17, tz);
-      const isJacaranda = (q === 0 && dt < 0) || (q === 2 && dt > 0);
-      const canopyMain = isJacaranda ? 0x8e6fd4 : dt < 0 ? 0x4d8a3c : 0x5c9b45;
-      const canopySub = isJacaranda ? 0x7859bd : 0x3d7330;
-      mesh(new THREE.IcosahedronGeometry(1.65, 0), canopyMain, tx, 3.15, tz);
-      mesh(new THREE.IcosahedronGeometry(1.12, 0), canopySub, tx + 0.55, 2.75, tz - 0.32);
-      mesh(new THREE.IcosahedronGeometry(0.92, 0), canopyMain, tx - 0.48, 2.8, tz + 0.35);
     }
 
-    for (const ds of [-0.42, 0, 0.42]) {
+    // LAYER 2: NEW outer flower garden beds BEFORE the low wall (r = 16.9)!
+    for (let s = -1.5; s <= 1.5; s += 1) {
+      const a = baseAngle + s * 0.27;
+      const gx = Math.sin(a) * 16.9;
+      const gz = Math.cos(a) * 16.9;
+      // Keep cross walkways clear
+      if (Math.abs(gx) < 3.0 || Math.abs(gz) < 3.0) continue;
+      if (isNearReserved(gx, gz, 2.6)) continue;
+      buildFlowerBed(gx, gz, a, 3.4, q * 3 + Math.round(s + 2));
+    }
+
+    // Accent ornamental shrubs & flowers along the outer promenade inside the wall (r = 21.4)
+    for (const ds of [-0.45, -0.15, 0.15, 0.45]) {
       const sa = baseAngle + ds;
-      const sr = 17.65;
-      const sx = Math.sin(sa) * sr;
-      const sz = Math.cos(sa) * sr;
-      mesh(new THREE.IcosahedronGeometry(0.45, 0), ds === 0 ? 0x3f823a : 0x4d9444, sx, 0.35, sz);
-      if (ds === 0) {
-        mesh(roseGeo, 0xe04885, sx + 0.16, 0.65, sz + 0.1);
-        mesh(roseGeo, 0xf7b2bd, sx - 0.15, 0.62, sz - 0.1);
-      }
+      const sx = Math.sin(sa) * 21.4;
+      const sz = Math.cos(sa) * 21.4;
+      if (Math.abs(sx) < 3.2 || Math.abs(sz) < 3.2) continue;
+      if (isNearReserved(sx, sz, 1.8)) continue;
+      mesh(new THREE.IcosahedronGeometry(0.48, 0), ds > 0 ? 0x3f823a : 0x529946, sx, 0.36, sz);
+      mesh(roseGeo, roseColors[(q + Math.round(ds * 10 + 10)) % roseColors.length], sx + 0.16, 0.68, sz + 0.1);
+      mesh(roseGeo, 0xf7b2bd, sx - 0.15, 0.64, sz - 0.1);
     }
   }
 
-  const treeSpots: Array<[number, number, 'shade' | 'cypress' | 'jacaranda']> = [
-    [-22, 16, 'shade'],
-    [22, 17, 'jacaranda'],
-    [-25, -20, 'shade'],
-    [25, -18, 'shade'],
-    [-14, 24, 'cypress'],
-    [-11, 25, 'cypress'],
-    [13, 24, 'shade'],
-    [17, 23, 'cypress'],
-    [-24, 3, 'jacaranda'],
-    [24, 3, 'shade'],
-    [-21, -13, 'cypress'],
-    [22, -13, 'cypress'],
-    [-27, 20, 'shade'],
-    [27, 19, 'shade'],
-    [-19, -31, 'jacaranda'],
-    [24, -31, 'shade'],
+  // Abundant sculpted valley & perimeter trees
+  const treeSpots: Array<[number, number, 'shade' | 'cypress' | 'jacaranda', number]> = [
+    [-25.5, 19, 'shade', 1.1],
+    [25.5, 20, 'jacaranda', 1.08],
+    [-28, -24, 'shade', 1.12],
+    [29, -22, 'shade', 1.05],
+    [-16.5, 28, 'cypress', 1.08],
+    [-13.5, 29, 'cypress', 0.95],
+    [15.5, 28, 'shade', 1.0],
+    [19.5, 26.5, 'cypress', 1.12],
+    [-27.5, 3, 'jacaranda', 1.05],
+    [27.5, 3.5, 'shade', 1.06],
+    [-24.5, -14, 'cypress', 1.0],
+    [26, -15, 'cypress', 1.05],
+    [-31, 24, 'shade', 1.1],
+    [31, 23, 'shade', 1.1],
+    [-23, -36, 'jacaranda', 1.06],
+    [28, -36, 'shade', 1.08],
+    [-8, 30, 'jacaranda', 0.94],
+    [11, 30, 'cypress', 1.0],
+    [32, -8, 'cypress', 1.08],
+    [-32, -9, 'shade', 1.02],
   ];
-  for (const [tx, tz, kind] of treeSpots) {
-    if (kind === 'cypress') {
-      mesh(new THREE.CylinderGeometry(0.18, 0.25, 1.4, 5), 0x6b472b, tx, 0.7, tz);
-      mesh(cone(0.9, 4.6, 7), 0x2f6336, tx, 3.2, tz);
-      mesh(cone(0.68, 2.8, 7), 0x3b7641, tx, 4.6, tz);
-    } else {
-      const mainC = kind === 'jacaranda' ? 0x8e6fd4 : 0x4b8739;
-      const altC = kind === 'jacaranda' ? 0x7455b8 : 0x3d7030;
-      mesh(new THREE.CylinderGeometry(0.28, 0.38, 2.6, 6), 0x754e2f, tx, 1.3, tz);
-      mesh(new THREE.IcosahedronGeometry(1.85, 0), mainC, tx, 3.45, tz);
-      mesh(new THREE.IcosahedronGeometry(1.25, 0), altC, tx + 0.7, 3.0, tz - 0.35);
+  treeSpots.forEach(([tx, tz, kind, sc], i) => {
+    if (kind === 'cypress') makeCypressTree(tx, tz, sc);
+    else if (kind === 'jacaranda') makeJacarandaTree(tx, tz, sc, i);
+    else makeShadeTree(tx, tz, sc, i);
+  });
+
+  // Outer perimeter wild shrubs & bougainvillea hedges outside the low wall
+  for (let i = 0; i < 32; i++) {
+    const a = (i / 32) * Math.PI * 2 + 0.12;
+    const rx = Math.sin(a) * 23.85;
+    const rz = Math.cos(a) * 23.85;
+    if (Math.abs(rx) < 3.6 || Math.abs(rz) < 3.6) continue;
+    const b = mesh(new THREE.IcosahedronGeometry(0.72, 0), i % 2 === 0 ? 0x3b7834 : 0x4f8e40, rx, 0.44, rz);
+    b.scale.set(1.2, 0.82, 1.08);
+    if (i % 2 === 0) {
+      mesh(roseGeo, i % 4 === 0 ? 0xd9387a : 0xf5c84c, rx + 0.28, 0.82, rz + 0.18);
+      mesh(roseGeo, i % 4 === 0 ? 0xf270a4 : 0xfbe285, rx - 0.24, 0.78, rz - 0.15);
     }
   }
 
-  for (let i = 0; i < 20; i++) {
-    const a = (i / 20) * Math.PI * 2 + 0.16;
-    const rx = Math.sin(a) * 19.7;
-    const rz = Math.cos(a) * 19.7;
-    if (Math.abs(rx) < 3.4 || Math.abs(rz) < 3.4) continue;
-    const b = mesh(new THREE.IcosahedronGeometry(0.68, 0), i % 2 === 0 ? 0x3f7b38 : 0x528f43, rx, 0.42, rz);
-    b.scale.set(1.15, 0.8, 1.05);
-    if (i % 3 === 0) {
-      mesh(roseGeo, 0xd9387a, rx + 0.25, 0.78, rz + 0.18);
-      mesh(roseGeo, 0xee5d96, rx - 0.22, 0.74, rz - 0.14);
-    }
+  // Extra ornamental grass tufts across the plaza edges
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * Math.PI * 2 + 0.21;
+    const r = i % 2 === 0 ? 13.7 : 19.6;
+    const gx = Math.sin(a) * r;
+    const gz = Math.cos(a) * r;
+    if (Math.abs(gx) < 2.8 || Math.abs(gz) < 2.8 || isNearReserved(gx, gz, 1.8)) continue;
+    mesh(tuftGeo, i % 3 === 0 ? 0x6ea84e : 0x4b8a3f, gx, 0.22, gz).scale.set(0.85, 0.72, 0.85);
+    if (i % 3 === 0) mesh(roseGeo, 0xf29cb8, gx + 0.08, 0.46, gz);
   }
+
+  // =========================================================================
+  // HIDING BUSHES — Kopos hides inside them so dogs/parents/caretakers lose him!
+  // =========================================================================
+  const hidingBushesData: Array<[number, number, number]> = [
+    [-8.9, 5.2, 0.08],
+    [8.9, 5.2, 0.08],
+    [-8.9, -5.2, 0.08],
+    [8.9, -5.2, 0.08],
+    [-14.2, 8.6, 0.08],
+    [14.2, 8.6, 0.08],
+    [-14.2, -8.6, 0.08],
+    [14.2, -8.6, 0.08],
+    [-5.8, 19.2, 0.04],
+    [6.6, 19.2, 0.04],
+    [-19.2, 5.4, 0.04],
+    [19.2, -5.4, 0.04],
+    [11.4, -20.2, 0.04],
+    [-9.6, -19.2, 0.04],
+  ];
+  const hidingBushes: HidingBush[] = hidingBushesData.map(([bx, bz, by], idx) => {
+    const g = new THREE.Group();
+    g.position.set(bx, by, bz);
+    scene.add(g);
+    // Soft mint-green ring hint showing Kopos can hide inside
+    const ring = new THREE.Mesh(
+      new THREE.RingGeometry(0.95, 1.15, 16),
+      new THREE.MeshBasicMaterial({
+        color: 0x8ae082,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.42,
+        depthWrite: false,
+      }),
+    );
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.y = 0.04;
+    g.add(ring);
+    customMatsToDispose.push(ring.material as THREE.Material);
+
+    // Dense rounded hiding bush cluster
+    const matDark = new THREE.MeshLambertMaterial({ color: 0x265c29, flatShading: true });
+    const matMid = new THREE.MeshLambertMaterial({ color: 0x347a34, flatShading: true });
+    customMatsToDispose.push(matDark, matMid);
+    const makeLobe = (lx: number, ly: number, lz: number, r: number, mat: THREE.Material) => {
+      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(r, 0), mat);
+      m.position.set(lx, ly, lz);
+      m.scale.set(1.06, 0.9, 1.06);
+      m.castShadow = true;
+      m.receiveShadow = true;
+      g.add(m);
+    };
+    makeLobe(0, 0.62, 0, 0.85, matDark);
+    makeLobe(0.56, 0.46, 0.25, 0.56, matMid);
+    makeLobe(-0.52, 0.48, 0.28, 0.54, matMid);
+    makeLobe(0.18, 0.52, -0.54, 0.56, matMid);
+    makeLobe(-0.28, 0.42, -0.46, 0.48, matDark);
+    // Tiny berry/blossom dots so hiding bushes read warmly
+    mesh(roseGeo, 0xf27d9b, 0.35, 1.05, 0.32, g).scale.setScalar(0.65);
+    mesh(roseGeo, 0xffe066, -0.32, 0.98, -0.25, g).scale.setScalar(0.65);
+
+    return { id: idx, x: bx, y: by, z: bz, radius: 1.25, group: g, rustle: 0 };
+  });
 
   // =========================================================================
   // BADGE SPRITE TEXTURE HELPER
@@ -604,33 +1052,38 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   };
 
   // =========================================================================
-  // MIDNA — BLACK TORTOISESHELL (CAREY) CAT RESTING IN A CLEAR JACARANDA TREE!
+  // MIDNA — BLACK TORTOISESHELL (CAREY) CAT ON A CLEAR SCULPTED JACARANDA!
   // =========================================================================
   const midnaTree = new THREE.Group();
   midnaTree.position.set(MIDNA_TREE_POS.x, 0, MIDNA_TREE_POS.z);
   scene.add(midnaTree);
-  // Subtle purple lavender circle on the ground so Midna's tree is unmistakable
   const midnaRing = new THREE.Mesh(
     new THREE.RingGeometry(1.05, 1.38, 18),
     new THREE.MeshBasicMaterial({
       color: 0xb784f0,
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.75,
       depthWrite: false,
     }),
   );
   midnaRing.rotation.x = -Math.PI / 2;
   midnaRing.position.set(0.35, 0.12, 0.1);
   midnaTree.add(midnaRing);
-  mesh(new THREE.CylinderGeometry(0.3, 0.42, 2.95, 7), 0x6f4a2d, -0.35, 1.47, -0.1, midnaTree);
-  // Open sunny horizontal branch pointing clearly toward the South walkway (+X)
-  const branch = mesh(new THREE.CylinderGeometry(0.18, 0.24, 2.35, 6), 0x6f4a2d, 0.65, 1.85, 0, midnaTree);
-  branch.rotation.z = Math.PI / 2 - 0.08;
-  // High jacaranda canopy offset behind the trunk so it never hides Midna!
-  mesh(new THREE.IcosahedronGeometry(1.65, 0), 0x8e6fd4, -0.65, 4.15, -0.35, midnaTree);
-  mesh(new THREE.IcosahedronGeometry(1.1, 0), 0x7455b8, 0.15, 3.85, -0.55, midnaTree);
-  // Little stepping crate so Kopos can hop up right beside Midna too!
+  customMatsToDispose.push(midnaRing.material as THREE.Material);
+
+  // Sculpted trunk & high offset blossom crown so Midna stays 100% open & sunlit!
+  mesh(new THREE.CylinderGeometry(0.28, 0.42, 3.2, 7), 0x674b3d, -0.45, 1.6, -0.15, midnaTree);
+  const branch = mesh(new THREE.CylinderGeometry(0.18, 0.24, 2.45, 6), 0x674b3d, 0.65, 1.85, 0, midnaTree);
+  branch.rotation.z = Math.PI / 2 - 0.06;
+  const highBl = mesh(new THREE.IcosahedronGeometry(1.55, 0), 0x8a6bd4, -0.75, 4.3, -0.42, midnaTree);
+  highBl.scale.set(1.25, 0.65, 1.15);
+  const highBl2 = mesh(new THREE.IcosahedronGeometry(1.15, 0), 0xa58ae6, 0.05, 4.15, -0.68, midnaTree);
+  highBl2.scale.set(1.15, 0.58, 1.05);
+  for (let p = 0; p < 5; p++) {
+    mesh(box(0.2, 0.03, 0.16), 0xa58ae6, -0.8 + p * 0.42, 0.11, -0.7 + (p % 2) * 1.4, midnaTree);
+  }
+  // Stepping crate
   mesh(box(1.15, 0.75, 1.15), 0xa87c4a, 1.35, 0.375, 0.65, midnaTree);
   platforms.push({
     minX: MIDNA_TREE_POS.x + 1.35 - 0.58,
@@ -640,7 +1093,6 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     topY: 0.75,
   });
 
-  // Midna tortoiseshell cat model (black base + amber/ginger/cream carey patches!)
   const midnaGroup = new THREE.Group();
   const midnaWorldPos = { x: MIDNA_TREE_POS.x + 1.15, y: 2.02, z: MIDNA_TREE_POS.z };
   midnaGroup.position.set(midnaWorldPos.x, midnaWorldPos.y, midnaWorldPos.z);
@@ -651,34 +1103,26 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   const CAT_ORANGE = 0xd4742c;
   const CAT_GOLD = 0xe8ab3f;
   const CAT_CREAM = 0xebd9b8;
-  // Torso (curled loaf)
   mesh(ball(0.28, 9, 7), CAT_BLK, 0, 0.16, 0, midnaGroup).scale.set(0.95, 0.78, 1.32);
-  // Tortoiseshell / carey mottled patches
   mesh(ball(0.14, 7, 6), CAT_ORANGE, 0.14, 0.24, -0.05, midnaGroup).scale.set(1, 0.75, 1.2);
   mesh(ball(0.12, 7, 6), CAT_GOLD, -0.13, 0.22, 0.12, midnaGroup).scale.set(1, 0.72, 1.1);
-  mesh(ball(0.1, 7, 6), CAT_CREAM, 0.08, 0.14, -0.22, midnaGroup);
-  // Head
+  mesh(ball(0.1, 6, 5), CAT_CREAM, 0.08, 0.14, -0.22, midnaGroup);
   const mHead = new THREE.Group();
   mHead.position.set(0, 0.34, 0.34);
   midnaGroup.add(mHead);
   mesh(ball(0.2, 9, 7), CAT_BLK, 0, 0, 0, mHead).scale.set(1.08, 0.92, 0.95);
-  // Carey facial blotch
   mesh(ball(0.1, 6, 5), CAT_ORANGE, 0.09, 0.04, 0.09, mHead);
   mesh(ball(0.06, 6, 5), CAT_GOLD, -0.11, -0.04, 0.13, mHead);
-  // Pointy cat ears
   for (const s of [-1, 1]) {
     const ear = mesh(cone(0.075, 0.17, 4), s > 0 ? CAT_BLK : CAT_ORANGE, s * 0.13, 0.2, -0.02, mHead);
     ear.rotation.z = s * -0.22;
-    // Luminous amber-green cat eyes
     mesh(ball(0.036, 6, 5), 0xc7e649, s * 0.075, 0.03, 0.165, mHead);
     mesh(box(0.015, 0.04, 0.02), 0x111111, s * 0.075, 0.03, 0.195, mHead);
   }
   mesh(ball(0.025, 5, 4), 0xd47b8c, 0, -0.025, 0.195, mHead);
-  // Tucked paws
   for (const s of [-1, 1]) {
     mesh(ball(0.075, 6, 5), s > 0 ? CAT_CREAM : CAT_BLK, s * 0.11, 0.04, 0.28, midnaGroup).scale.set(0.9, 0.65, 1.2);
   }
-  // Relaxed dangling tortoiseshell tail
   const midnaTail = new THREE.Group();
   midnaTail.position.set(0, 0.16, -0.32);
   midnaGroup.add(midnaTail);
@@ -693,80 +1137,148 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   scene.add(midnaSprite);
 
   // =========================================================================
-  // ENLARGED, CLIMBABLE IGLESIA DE PISCO ELQUI!
+  // GRAND WHITE & BLUE CLIMBABLE IGLESIA DE PISCO ELQUI + 2 GREDA TINAJAS!
   // =========================================================================
-  // Wider terrace (16 x 13)
-  mesh(box(16, 3, 13), 0xa89a86, 0, 1.5, -28.0);
+  const CH_WHITE = 0xf7f5ef;
+  const CH_BLUE = 0x265fa8;
+  const CH_BLUE_DARK = 0x1c4882;
+  const CH_BLUE_LIGHT = 0x4b87cc;
+  const GREDA = 0xb85e3c;
+  const GREDA_DARK = 0x94482c;
+
+  // Wider grand terrace (18.4 x 15.8) -> x ∈ [-9.2, 9.2], z ∈ [-41.4, -25.6], topY = 3.0
+  const terraceMesh = new THREE.Mesh(box(TERRACE_HALF_W * 2, 3, 15.8), stoneMat);
+  terraceMesh.position.set(0, 1.5, -33.5);
+  terraceMesh.receiveShadow = true;
+  terraceMesh.castShadow = true;
+  scene.add(terraceMesh);
+
+  // Front grand staircase
   for (let i = 0; i < 10; i++) {
-    mesh(box(6, 0.3 * (i + 1), 0.4), i % 2 ? 0xcfc4b2 : 0xb9ad99, 0, 0.15 * (i + 1), -17.7 - 0.4 * i);
+    mesh(box(6.4, 0.3 * (i + 1), 0.4), i % 2 ? 0xe5ddce : 0xcfc4b2, 0, 0.15 * (i + 1), STAIR_START_Z - 0.2 - 0.4 * i);
   }
-  for (const sx of [-3.25, 3.25]) {
+  for (const sx of [-3.45, 3.45]) {
     for (let i = 0; i < 5; i++) {
-      mesh(box(0.3, 1.1, 0.3), 0xf4efe2, sx, 0.6 * i + 0.75, -17.9 - 0.8 * i);
+      mesh(box(0.34, 1.15, 0.34), CH_WHITE, sx, 0.6 * i + 0.78, STAIR_START_Z - 0.4 - 0.8 * i);
+      mesh(box(0.42, 0.12, 0.42), CH_BLUE, sx, 0.6 * i + 1.38, STAIR_START_Z - 0.4 - 0.8 * i);
     }
   }
-  for (const sx of [-5.5, 5.5]) mesh(box(5, 0.6, 0.2), 0xf4efe2, sx, 3.3, -21.6);
-
-  // Planters on terrace
-  for (const px of [-6.4, 6.4]) {
-    mesh(new THREE.CylinderGeometry(0.45, 0.34, 0.46, 8), 0xb85e3c, px, 3.23, -22.6);
-    mesh(new THREE.IcosahedronGeometry(0.46, 0), 0x3b7a37, px, 3.65, -22.6);
-    mesh(roseGeo, 0xd9387a, px + 0.16, 4.02, -22.5);
-    mesh(roseGeo, 0xf5c84c, px - 0.18, 3.98, -22.7);
+  for (const sx of [-6.3, 6.3]) {
+    mesh(box(5.6, 0.62, 0.24), CH_WHITE, sx, 3.31, STAIR_END_Z - 0.1);
+    mesh(box(5.7, 0.12, 0.32), CH_BLUE, sx, 3.65, STAIR_END_Z - 0.1);
   }
 
-  // Enlarged Church Main Nave (8.4w x 4.6h x 8.0d -> base y=3.0, eave y=7.6)
-  mesh(box(8.4, 4.6, 8.0), 0xf2c14e, 0, 5.3, -29.2);
-  // Tiered CLIMBABLE red terracotta main roof
-  mesh(box(9.2, 0.55, 8.8), 0xa8382b, 0, 7.6, -29.2);
-  platforms.push({ minX: -4.6, maxX: 4.6, minZ: -33.6, maxZ: -24.8, topY: 7.88 });
-  mesh(box(6.6, 0.9, 6.4), 0xb53f32, 0, 8.32, -29.2);
-  platforms.push({ minX: -3.3, maxX: 3.3, minZ: -32.4, maxZ: -26.0, topY: 8.77 });
-  const roofPeak = mesh(cone(4.6, 2.2, 4), 0x9c3226, 0, 9.85, -29.2);
+  // 2 ICONIC LARGE GREDA (TERRACOTTA) TINAJAS flanking the top of the church stairs!
+  for (const tx of [-4.05, 4.05]) {
+    const tz = STAIR_END_Z - 0.92;
+    const tinaja = new THREE.Group();
+    tinaja.position.set(tx, 3.0, tz);
+    scene.add(tinaja);
+    // Stone ring base
+    mesh(new THREE.CylinderGeometry(0.46, 0.52, 0.16, 10), 0x8f887d, 0, 0.08, 0, tinaja);
+    // Lower tapered belly
+    mesh(new THREE.CylinderGeometry(0.68, 0.38, 0.72, 12), GREDA, 0, 0.52, 0, tinaja);
+    // Upper rounded shoulder
+    mesh(new THREE.CylinderGeometry(0.42, 0.68, 0.58, 12), GREDA, 0, 1.16, 0, tinaja);
+    // Decorative dark-greda & cream painted Elqui band
+    mesh(new THREE.CylinderGeometry(0.695, 0.695, 0.14, 12), GREDA_DARK, 0, 0.88, 0, tinaja);
+    mesh(new THREE.CylinderGeometry(0.7, 0.7, 0.06, 12), 0xf0dfc4, 0, 0.98, 0, tinaja);
+    // Neck & wide rolled lip
+    mesh(new THREE.CylinderGeometry(0.34, 0.36, 0.32, 10), GREDA, 0, 1.56, 0, tinaja);
+    const rim = mesh(new THREE.TorusGeometry(0.36, 0.075, 6, 12), GREDA_DARK, 0, 1.72, 0, tinaja);
+    rim.rotation.x = Math.PI / 2;
+    // Two curved amphora handles
+    for (const s of [-1, 1]) {
+      const h = mesh(new THREE.TorusGeometry(0.22, 0.048, 5, 9, Math.PI), GREDA_DARK, s * 0.45, 1.32, 0, tinaja);
+      h.rotation.z = s > 0 ? -Math.PI / 2 : Math.PI / 2;
+    }
+    // Olive sprig inside
+    mesh(new THREE.IcosahedronGeometry(0.3, 0), 0x457d3b, 0, 1.88, 0, tinaja);
+    mesh(roseGeo, 0xd9387a, 0.14, 2.08, 0.06, tinaja);
+  }
+
+  // Enlarged WHITE & BLUE Church Main Nave (10.0w x 5.6h x 9.6d -> base y=3.0, eave y=8.6)
+  mesh(box(10.0, 5.6, 9.6), CH_WHITE, 0, 5.8, -34.2);
+  // Blue lower plinth & upper cornice band
+  mesh(box(10.18, 0.72, 9.78), CH_BLUE, 0, 3.36, -34.2);
+  mesh(box(10.24, 0.38, 9.84), CH_BLUE, 0, 8.38, -34.2);
+  // Blue vertical pilasters along nave sides
+  for (const sx of [-4.95, 4.95]) {
+    for (const sz of [-30.0, -34.2, -38.4]) {
+      mesh(box(0.28, 5.6, 0.48), CH_BLUE_LIGHT, sx, 5.8, sz);
+    }
+    // Arched blue shuttered windows on sides
+    for (const sz of [-32.1, -36.3]) {
+      mesh(box(0.18, 1.75, 1.15), CH_BLUE_DARK, sx + Math.sign(sx) * 0.08, 5.95, sz);
+      mesh(box(0.22, 1.45, 0.8), 0x9cd0f5, sx + Math.sign(sx) * 0.1, 5.95, sz);
+      mesh(box(0.22, 0.22, 1.32), CH_BLUE, sx + Math.sign(sx) * 0.1, 6.86, sz);
+    }
+  }
+
+  // Tiered CLIMBABLE blue-trimmed roofs
+  mesh(box(10.8, 0.56, 10.4), CH_BLUE, 0, 8.6, -34.2);
+  platforms.push({ minX: -5.4, maxX: 5.4, minZ: -39.4, maxZ: -29.0, topY: 8.88 });
+  mesh(box(7.8, 0.96, 7.4), CH_WHITE, 0, 9.36, -34.2);
+  mesh(box(8.0, 0.2, 7.6), CH_BLUE, 0, 9.78, -34.2);
+  platforms.push({ minX: -3.9, maxX: 3.9, minZ: -37.9, maxZ: -30.5, topY: 9.84 });
+  const roofPeak = mesh(cone(5.1, 2.3, 4), CH_BLUE_DARK, 0, 10.95, -34.2);
   roofPeak.rotation.y = Math.PI / 4;
-  platforms.push({ minX: -1.8, maxX: 1.8, minZ: -31.0, maxZ: -27.4, topY: 9.8 });
+  platforms.push({ minX: -1.9, maxX: 1.9, minZ: -36.1, maxZ: -32.3, topY: 10.9 });
 
-  // Grand Front Bell Tower (3.4w x 5.4h x 2.8d)
-  mesh(box(3.4, 5.4, 2.8), 0xf2c14e, 0, 5.7, -24.6);
-  mesh(box(1.4, 2.4, 0.15), 0x6b3b25, 0, 4.2, -23.15); // Arched main wooden door
-  // Tower roof deck (climbable at y = 8.55!)
-  mesh(box(4.0, 0.4, 3.4), 0xa8382b, 0, 8.4, -24.6);
-  platforms.push({ minX: -2.0, maxX: 2.0, minZ: -26.3, maxZ: -22.9, topY: 8.6 });
-  // Upper octagonal belfry drum
-  mesh(new THREE.CylinderGeometry(1.25, 1.25, 2.6, 8), 0xf2c14e, 0, 9.9, -24.6);
-  mesh(ball(0.52), 0xf4efe2, 0, 10.0, -23.4).scale.z = 0.2; // Clock face!
-  // Upper belfry balcony ledge (climbable at y = 11.35!)
-  mesh(new THREE.CylinderGeometry(1.6, 1.45, 0.38, 8), 0xa8382b, 0, 11.2, -24.6);
-  platforms.push({ minX: -1.5, maxX: 1.5, minZ: -26.1, maxZ: -23.1, topY: 11.39 });
-  // Cupola, spire & cross
-  mesh(new THREE.CylinderGeometry(0.75, 0.75, 1.35, 8), 0xf2c14e, 0, 12.05, -24.6);
-  mesh(cone(1.05, 2.1, 8), 0xa8382b, 0, 13.75, -24.6);
-  mesh(box(0.14, 1.05, 0.14), 0xf4efe2, 0, 15.1, -24.6);
-  mesh(box(0.62, 0.14, 0.14), 0xf4efe2, 0, 15.25, -24.6);
+  // Grand Front Bell Tower (4.2w x 6.6h x 3.4d -> base y=3.0, deck y=9.6)
+  mesh(box(4.2, 6.6, 3.4), CH_WHITE, 0, 6.3, -28.4);
+  // Blue corner pilasters on tower
+  for (const sx of [-2.05, 2.05]) {
+    for (const sz of [-26.75, -30.05]) {
+      mesh(box(0.32, 6.6, 0.32), CH_BLUE, sx, 6.3, sz);
+    }
+  }
+  // Blue arched main wooden door frame
+  mesh(box(2.1, 3.25, 0.2), CH_BLUE, 0, 4.62, -26.68);
+  mesh(box(1.56, 2.8, 0.22), CH_BLUE_DARK, 0, 4.4, -26.65);
+  // Tower cornice & climbable deck (topY = 9.8!)
+  mesh(box(4.8, 0.4, 4.0), CH_BLUE, 0, 9.6, -28.4);
+  platforms.push({ minX: -2.4, maxX: 2.4, minZ: -30.4, maxZ: -26.4, topY: 9.8 });
+  // Upper octagonal belfry drum (white with blue arch accents & clock)
+  mesh(new THREE.CylinderGeometry(1.5, 1.5, 3.0, 8), CH_WHITE, 0, 11.3, -28.4);
+  mesh(ball(0.64), CH_BLUE, 0, 11.35, -26.95).scale.z = 0.22;
+  mesh(ball(0.5), CH_WHITE, 0, 11.35, -26.89).scale.z = 0.22;
+  // Upper belfry balcony ledge (climbable topY = 13.0!)
+  mesh(new THREE.CylinderGeometry(1.9, 1.72, 0.42, 8), CH_BLUE, 0, 12.8, -28.4);
+  platforms.push({ minX: -1.8, maxX: 1.8, minZ: -30.2, maxZ: -26.6, topY: 13.01 });
+  // Cupola, cobalt spire & crisp white-and-blue cross
+  mesh(new THREE.CylinderGeometry(0.9, 0.9, 1.5, 8), CH_WHITE, 0, 13.75, -28.4);
+  mesh(cone(1.25, 2.5, 8), CH_BLUE_DARK, 0, 15.7, -28.4);
+  mesh(box(0.18, 1.25, 0.18), CH_WHITE, 0, 17.35, -28.4);
+  mesh(box(0.76, 0.18, 0.18), CH_WHITE, 0, 17.55, -28.4);
 
-  // Climbable wooden balcony/ledge steps on BOTH sides of the church so Kopos can easily scale to the roof & tower!
+  // Climbable wooden/blue-trimmed side steps on BOTH sides of the enlarged church
   const churchSteps: Array<[number, number, number, number, number]> = [
-    // x, z, w, d, topY
-    [-5.4, -26.0, 2.2, 2.0, 4.45],
-    [-5.3, -28.8, 2.1, 2.2, 5.95],
-    [-4.9, -31.2, 2.2, 2.0, 7.2],
-    [5.4, -26.0, 2.2, 2.0, 4.45],
-    [5.3, -28.8, 2.1, 2.2, 5.95],
-    [4.9, -31.2, 2.2, 2.0, 7.2],
-    // Extra small step from tower roof up to belfry balcony!
-    [0, -26.6, 2.0, 1.4, 9.95],
+    [-6.35, -29.8, 2.3, 2.1, 4.5],
+    [-6.25, -32.8, 2.2, 2.3, 6.0],
+    [-5.95, -35.8, 2.3, 2.2, 7.5],
+    [-5.65, -38.4, 2.3, 2.0, 8.88],
+    [6.35, -29.8, 2.3, 2.1, 4.5],
+    [6.25, -32.8, 2.2, 2.3, 6.0],
+    [5.95, -35.8, 2.3, 2.2, 7.5],
+    [5.65, -38.4, 2.3, 2.0, 8.88],
+    // Step from tower roof deck up to belfry balcony
+    [0, -30.7, 2.1, 1.5, 11.45],
   ];
   for (const [sx, sz, sw, sd, topY] of churchSteps) {
-    mesh(box(sw, 0.28, sd), 0xb8764a, sx, topY - 0.14, sz);
-    mesh(box(sw + 0.1, 0.08, sd + 0.1), 0xf0cfa0, sx, topY - 0.04, sz);
+    mesh(box(sw, 0.28, sd), CH_BLUE, sx, topY - 0.14, sz);
+    mesh(box(sw + 0.12, 0.09, sd + 0.12), CH_WHITE, sx, topY - 0.04, sz);
     platforms.push({ minX: sx - sw / 2, maxX: sx + sw / 2, minZ: sz - sd / 2, maxZ: sz + sd / 2, topY });
   }
 
   // =========================================================================
-  // CHILDREN'S PLAYGROUND + PLAYING KIDS
+  // CHILDREN'S PLAYGROUND (shifted smoothly beside enlarged church)
   // =========================================================================
   const pg = new THREE.Group();
+  pg.position.set(1.8, 0, -3.0);
   scene.add(pg);
+  const pgOx = 1.8;
+  const pgOz = -3.0;
   mesh(box(11.5, 0.1, 10.5), 0xe6cfa4, 15.8, 0.04, -23.8, pg);
   const borderCols = [0xe05d4e, 0x3f8ed6, 0xf2bc38, 0x4ead5b];
   for (let i = 0; i < 7; i++) {
@@ -822,7 +1334,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     const rail = mesh(box(0.12, 0.24, 2.6), 0xf2bc38, rx, 1.0, 1.75, slideGroup);
     rail.rotation.x = 0.62;
   }
-  platforms.push({ minX: 17.25, maxX: 18.75, minZ: -23.55, maxZ: -22.05, topY: 1.75 });
+  platforms.push({ minX: 17.25 + pgOx, maxX: 18.75 + pgOx, minZ: -23.55 + pgOz, maxZ: -22.05 + pgOz, topY: 1.75 });
 
   const seesawBase = new THREE.Group();
   seesawBase.position.set(17.2, 0, -26.8);
@@ -845,13 +1357,22 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   for (const [sx, sz, sh] of stumps) {
     mesh(new THREE.CylinderGeometry(0.45, 0.5, sh, 7), 0x8f6239, sx, sh / 2, sz, pg);
     mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.06, 7), 0xdcb989, sx, sh + 0.01, sz, pg);
-    platforms.push({ minX: sx - 0.5, maxX: sx + 0.5, minZ: sz - 0.5, maxZ: sz + 0.5, topY: sh + 0.04 });
+    platforms.push({
+      minX: sx + pgOx - 0.5,
+      maxX: sx + pgOx + 0.5,
+      minZ: sz + pgOz - 0.5,
+      maxZ: sz + pgOz + 0.5,
+      topY: sh + 0.04,
+    });
   }
 
   mesh(box(0.16, 1.9, 0.16), 0x7a502c, 11.4, 0.95, -18.6, pg);
   mesh(box(0.16, 1.9, 0.16), 0x7a502c, 14.2, 0.95, -18.6, pg);
   mesh(box(3.2, 0.45, 0.14), 0xf2bc38, 12.8, 1.95, -18.6, pg);
 
+  // =========================================================================
+  // 12 PLAYING EXTRA KIDS (+ 3 FAMILY KIDS = 15 TOTAL!)
+  // =========================================================================
   const makeMiniKid = (shirtCol: number, shortsCol: number, hairCol: number) => {
     const k = new THREE.Group();
     mesh(box(0.36, 0.42, 0.24), shirtCol, 0, 0.58, 0, k);
@@ -866,120 +1387,58 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     return k;
   };
 
+  const makeExtraKid = (
+    shirt: number,
+    shorts: number,
+    hair: number,
+    centerX: number,
+    centerZ: number,
+    baseY: number,
+    radius: number,
+    speed: number,
+    phase: number,
+  ): ExtraKidAnim => ({
+    group: makeMiniKid(shirt, shorts, hair),
+    centerX,
+    centerZ,
+    baseY,
+    radius,
+    speed,
+    phase,
+    x: centerX + Math.cos(phase) * radius,
+    z: centerZ + Math.sin(phase) * radius,
+    tumbleTimer: 0,
+    tumbleAge: 0,
+    tumbleAngle: 0,
+    rollDir: 1,
+    bouncePlayed: false,
+    knockedOnce: false,
+    angle: phase,
+  });
+
   const extraKids: ExtraKidAnim[] = [
-    {
-      group: makeMiniKid(0xf06584, 0x3c6da3, 0x3a2618),
-      centerX: 15.2,
-      centerZ: -21.8,
-      baseY: 0.08,
-      radius: 1.5,
-      speed: 2.2,
-      phase: 0,
-      x: 16.7,
-      z: -21.8,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 0,
-    },
-    {
-      group: makeMiniKid(0x4cb573, 0x4b5563, 0x5c3e26),
-      centerX: -12.6,
-      centerZ: 10.6,
-      baseY: 0.08,
-      radius: 1.8,
-      speed: -1.8,
-      phase: 1.7,
-      x: -10.8,
-      z: 10.6,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 1.7,
-    },
-    {
-      group: makeMiniKid(0xf5b82e, 0x3b5998, 0x261a12),
-      centerX: 12.6,
-      centerZ: -10.8,
-      baseY: 0.08,
-      radius: 1.6,
-      speed: 1.9,
-      phase: 3.1,
-      x: 11.0,
-      z: -10.8,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 3.1,
-    },
-    // Hidden behind the church nave on the raised terrace!
-    {
-      group: makeMiniKid(0x9b59b6, 0x2c3e50, 0x4a2f1d),
-      centerX: -5.9,
-      centerZ: -32.2,
-      baseY: 3.0,
-      radius: 0.95,
-      speed: 2.0,
-      phase: 0.8,
-      x: -4.95,
-      z: -32.2,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 0.8,
-    },
-    // Tricky kid playing high up on the open climbable church roof terrace!
-    {
-      group: makeMiniKid(0x3ec4d6, 0x3b352f, 0x6e4124),
-      centerX: 3.95,
-      centerZ: -29.2,
-      baseY: 7.88,
-      radius: 0.45,
-      speed: -1.6,
-      phase: 2.2,
-      x: 4.4,
-      z: -29.2,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 2.2,
-    },
-    // Hidden behind the West adobe houses!
-    {
-      group: makeMiniKid(0xe05d4e, 0x4b5563, 0x2e1f14),
-      centerX: -26.2,
-      centerZ: 4.5,
-      baseY: 0.08,
-      radius: 1.5,
-      speed: 1.8,
-      phase: 4.1,
-      x: -24.7,
-      z: 4.5,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 4.1,
-    },
-    // Hidden behind the East terracotta distillery house!
-    {
-      group: makeMiniKid(0xff8a2b, 0x34495e, 0x3a2618),
-      centerX: 25.8,
-      centerZ: 17.5,
-      baseY: 0.08,
-      radius: 1.45,
-      speed: -1.9,
-      phase: 5.0,
-      x: 27.25,
-      z: 17.5,
-      tumbleTimer: 0,
-      tumbleAngle: 0,
-      knockedOnce: false,
-      angle: 5.0,
-    },
+    // Playground & gardens
+    makeExtraKid(0xf06584, 0x3c6da3, 0x3a2618, 17.0, -24.8, 0.08, 1.5, 2.2, 0),
+    makeExtraKid(0x4cb573, 0x4b5563, 0x5c3e26, -12.6, 10.6, 0.08, 1.8, -1.8, 1.7),
+    makeExtraKid(0xf5b82e, 0x3b5998, 0x261a12, 12.6, -10.8, 0.08, 1.6, 1.9, 3.1),
+    // Hidden behind the enlarged church nave on the raised terrace
+    makeExtraKid(0x9b59b6, 0x2c3e50, 0x4a2f1d, -6.8, -39.4, 3.0, 0.95, 2.0, 0.8),
+    // Tricky kid on the open flat right roof ledge of the white-and-blue church!
+    makeExtraKid(0x3ec4d6, 0x3b352f, 0x6e4124, 4.65, -34.2, 8.88, 0.48, -1.6, 2.2),
+    // Hidden behind the West adobe houses
+    makeExtraKid(0xe05d4e, 0x4b5563, 0x2e1f14, -29.8, 5.2, 0.08, 1.5, 1.8, 4.1),
+    // Hidden behind the East terracotta distillery house
+    makeExtraKid(0xff8a2b, 0x34495e, 0x3a2618, 29.8, 18.5, 0.08, 1.45, -1.9, 5.0),
+    // 5 NEW kids (+5 more kids to knock down!)
+    makeExtraKid(0x40b8a8, 0x2f3b4c, 0x5a321a, -18.5, -5.5, 0.04, 1.35, 2.1, 0.5),
+    makeExtraKid(0xe86ca0, 0x455261, 0x2b1d14, 18.5, 1.8, 0.04, 1.4, -2.0, 1.2),
+    makeExtraKid(0x7cc449, 0x3e4d5e, 0x694524, 5.2, 19.6, 0.04, 1.4, 2.2, 2.6),
+    makeExtraKid(0xf2a541, 0x2c3e50, 0x302016, 7.2, -39.2, 3.0, 0.9, -1.9, 3.7),
+    makeExtraKid(0x7e6bd6, 0x3d4852, 0x4a2f1d, -16.8, -15.8, 0.04, 1.35, 1.8, 4.8),
   ];
 
   // =========================================================================
-  // 3 PARKOUR COURSES + 3 CHASEABLE TÓRTOLAS (ACTIVATED BY MIDNA!)
+  // 3 PARKOUR COURSES + 3 CHASEABLE TÓRTOLAS (outside expanded perimeter)
   // =========================================================================
   const parkourGroup = new THREE.Group();
   scene.add(parkourGroup);
@@ -1034,47 +1493,46 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const westSteps = addParkourCourse(
     [
-      { x: -9.4, z: -18.8, w: 2.5, d: 2.3, topY: 0.95, color: 0xc29258, trim: 0xe3b978 },
-      { x: -12.3, z: -20.1, w: 2.4, d: 2.2, topY: 1.95, color: 0xb87654, trim: 0xde9e7a },
-      { x: -15.0, z: -22.0, w: 2.3, d: 2.2, topY: 3.0, color: 0x5c9678, trim: 0x86c4a3 },
-      { x: -16.2, z: -25.2, w: 2.2, d: 2.5, topY: 4.15, color: 0xd99b42, trim: 0xf4c56e },
-      { x: -14.8, z: -28.6, w: 2.4, d: 2.3, topY: 5.3, color: 0xc76852, trim: 0xeb927d },
-      { x: -11.8, z: -30.8, w: 2.2, d: 2.2, topY: 6.3, color: 0x5a8ab5, trim: 0x88b8e0 },
-      { x: -9.8, z: -33.2, w: 3.0, d: 2.8, topY: 7.2, color: 0xf2c14e, trim: 0xfff0b2 },
+      { x: -11.4, z: -24.0, w: 2.5, d: 2.3, topY: 0.95, color: 0xc29258, trim: 0xe3b978 },
+      { x: -14.3, z: -25.6, w: 2.4, d: 2.2, topY: 1.95, color: 0xb87654, trim: 0xde9e7a },
+      { x: -17.0, z: -27.8, w: 2.3, d: 2.2, topY: 3.0, color: 0x5c9678, trim: 0x86c4a3 },
+      { x: -18.2, z: -31.0, w: 2.2, d: 2.5, topY: 4.15, color: 0xd99b42, trim: 0xf4c56e },
+      { x: -16.8, z: -34.4, w: 2.4, d: 2.3, topY: 5.3, color: 0xc76852, trim: 0xeb927d },
+      { x: -13.8, z: -36.8, w: 2.2, d: 2.2, topY: 6.3, color: 0x5a8ab5, trim: 0x88b8e0 },
+      { x: -11.8, z: -39.2, w: 3.0, d: 2.8, topY: 7.2, color: 0xf2c14e, trim: 0xfff0b2 },
     ],
-    -7.8,
-    -18.0,
+    -9.8,
+    -23.2,
     0xffb13b,
   );
 
   const eastSteps = addParkourCourse(
     [
-      { x: 22.8, z: -20.0, w: 2.3, d: 2.2, topY: 0.95, color: 0x3f8ed6, trim: 0x83bbed },
-      { x: 24.4, z: -23.0, w: 2.2, d: 2.3, topY: 2.05, color: 0x2f7553, trim: 0x6fb392 },
-      { x: 24.2, z: -26.5, w: 2.2, d: 2.2, topY: 3.2, color: 0x4b99b5, trim: 0x91d1e8 },
-      { x: 22.6, z: -29.8, w: 2.2, d: 2.2, topY: 4.4, color: 0xd99b42, trim: 0xf5cb76 },
-      { x: 19.3, z: -31.8, w: 3.0, d: 2.8, topY: 5.5, color: 0x3ec4d6, trim: 0x9beefa },
+      { x: 24.8, z: -22.8, w: 2.3, d: 2.2, topY: 0.95, color: 0x3f8ed6, trim: 0x83bbed },
+      { x: 26.4, z: -25.8, w: 2.2, d: 2.3, topY: 2.05, color: 0x2f7553, trim: 0x6fb392 },
+      { x: 26.2, z: -29.3, w: 2.2, d: 2.2, topY: 3.2, color: 0x4b99b5, trim: 0x91d1e8 },
+      { x: 24.6, z: -32.6, w: 2.2, d: 2.2, topY: 4.4, color: 0xd99b42, trim: 0xf5cb76 },
+      { x: 21.3, z: -34.6, w: 3.0, d: 2.8, topY: 5.5, color: 0x3ec4d6, trim: 0x9beefa },
     ],
-    22.0,
-    -18.4,
+    24.0,
+    -21.2,
     0x3f8ed6,
   );
 
   const southSteps = addParkourCourse(
     [
-      { x: 5.6, z: 21.0, w: 2.4, d: 2.2, topY: 0.9, color: 0xc26e55, trim: 0xeba18b },
-      { x: 8.6, z: 23.0, w: 2.2, d: 2.2, topY: 2.0, color: 0xd99b42, trim: 0xf7cf86 },
-      { x: 6.2, z: 25.8, w: 2.2, d: 2.2, topY: 3.1, color: 0x8e6fd4, trim: 0xc5b2f0 },
-      { x: 2.4, z: 26.8, w: 2.4, d: 2.0, topY: 4.2, color: 0x5c9678, trim: 0x95cfb1 },
-      { x: -1.8, z: 26.4, w: 2.3, d: 2.2, topY: 5.2, color: 0xe05d6e, trim: 0xf79eab },
-      { x: -5.6, z: 24.4, w: 3.0, d: 2.8, topY: 6.1, color: 0xf2c14e, trim: 0xfff0b2 },
+      { x: 5.6, z: 25.0, w: 2.4, d: 2.2, topY: 0.9, color: 0xc26e55, trim: 0xeba18b },
+      { x: 8.6, z: 27.0, w: 2.2, d: 2.2, topY: 2.0, color: 0xd99b42, trim: 0xf7cf86 },
+      { x: 6.2, z: 29.8, w: 2.2, d: 2.2, topY: 3.1, color: 0x8e6fd4, trim: 0xc5b2f0 },
+      { x: 2.4, z: 30.8, w: 2.4, d: 2.0, topY: 4.2, color: 0x5c9678, trim: 0x95cfb1 },
+      { x: -1.8, z: 30.4, w: 2.3, d: 2.2, topY: 5.2, color: 0xe05d6e, trim: 0xf79eab },
+      { x: -5.6, z: 28.4, w: 3.0, d: 2.8, topY: 6.1, color: 0xf2c14e, trim: 0xfff0b2 },
     ],
     4.6,
-    20.2,
+    24.2,
     0x8e6fd4,
   );
 
-  // Cute Chilean Eared Dove (Tórtola) builder
   const makeDove = (id: DoveEntity['id'], label: string, steps: StepDef[]): DoveEntity => {
     const waypoints: Array<[number, number, number]> = steps.map((s) => [s.x, s.topY + 0.35, s.z]);
     const [sx, sy, sz] = waypoints[0];
@@ -1082,23 +1540,17 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     g.position.set(sx, sy, sz);
     scene.add(g);
 
-    // Body (warm taupe-grey)
     mesh(ball(0.24, 8, 6), 0x8c857d, 0, 0.14, 0, g).scale.set(0.88, 0.82, 1.38);
-    // Soft rosy-cream chest
     mesh(ball(0.18, 7, 5), 0xd4c2b4, 0, 0.1, 0.18, g);
-    // Small bobbing head + dark beak + tiny dark eye dots
     mesh(ball(0.13, 7, 5), 0x9a938b, 0, 0.36, 0.24, g);
     const beak = mesh(cone(0.036, 0.13, 5), 0x3b3532, 0, 0.35, 0.38, g);
     beak.rotation.x = Math.PI / 2;
     for (const s of [-1, 1]) mesh(ball(0.022, 5, 4), 0x171412, s * 0.08, 0.39, 0.31, g);
-    // Tail fan
     const dTail = mesh(box(0.24, 0.04, 0.34), 0x5c554e, 0, 0.16, -0.34, g);
     dTail.rotation.x = 0.25;
-    // Flapping wings
     const leftWing = mesh(box(0.36, 0.05, 0.24), 0x6b645c, -0.26, 0.22, -0.02, g);
     const rightWing = mesh(box(0.36, 0.05, 0.24), 0x6b645c, 0.26, 0.22, -0.02, g);
 
-    // Glowing golden mission halo underneath (appears once Midna activates the missions!)
     const ring = new THREE.Mesh(
       new THREE.RingGeometry(0.42, 0.56, 14),
       new THREE.MeshBasicMaterial({
@@ -1113,6 +1565,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     ring.position.y = -0.28;
     ring.visible = false;
     g.add(ring);
+    customMatsToDispose.push(ring.material as THREE.Material);
 
     return {
       id,
@@ -1148,23 +1601,23 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   // ADOBE HOUSES, DISTILLERY & ELQUI VALLEY MOUNTAINS
   // =========================================================================
   function casa(x: number, z: number, w: number, d: number, c: number) {
-    mesh(box(w, 2.6, d), c, x, 1.3, z);
-    mesh(box(w + 0.6, 0.35, d + 0.6), 0x8a4a32, x, 2.75, z);
+    mesh(box(w, 2.7, d), c, x, 1.35, z);
+    mesh(box(w + 0.65, 0.35, d + 0.65), 0x8a4a32, x, 2.85, z);
     mesh(box(0.1, 1.6, 0.9), 0x5a3520, x - Math.sign(x) * (w / 2 + 0.05), 0.8, z);
   }
-  casa(-30, -5, 4.5, 5.5, 0xd9a37a);
-  casa(-28, 12, 4.5, 5.5, 0x9fb8c4);
-  casa(30, -6, 4.5, 5.5, 0xe8d3a8);
-  casa(29, 10, 6.5, 9.5, 0xb5563c);
+  casa(-34, -5, 4.8, 5.8, 0xd9a37a);
+  casa(-32, 13, 4.8, 5.8, 0x9fb8c4);
+  casa(34, -6, 4.8, 5.8, 0xe8d3a8);
+  casa(33, 11, 6.8, 9.8, 0xb5563c);
 
-  for (let i = 0; i < 28; i++) {
-    const a = (i / 28) * Math.PI * 2;
-    const h = 15 + ((i * 7) % 13);
-    mesh(cone(13, h, 5), i % 2 ? 0xa07a56 : 0x8c6a4c, Math.cos(a) * 62, h / 2 - 1, Math.sin(a) * 62);
+  for (let i = 0; i < 30; i++) {
+    const a = (i / 30) * Math.PI * 2;
+    const h = 17 + ((i * 7) % 15);
+    mesh(cone(15, h, 5), i % 2 ? 0xa07a56 : 0x8c6a4c, Math.cos(a) * 74, h / 2 - 1, Math.sin(a) * 74);
   }
 
   // =========================================================================
-  // NEVA (0.62x) — resting peacefully at the foot of the church!
+  // NEVA (0.62x) — resting peacefully at the foot of the white & blue church!
   // =========================================================================
   const nevaGroup = new THREE.Group();
   nevaGroup.position.set(NEVA_POS.x, 0.04, NEVA_POS.z);
@@ -1212,7 +1665,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   infoSign.scale.setScalar(1.3);
   nevaGroup.add(infoSign);
   mesh(box(0.12, 1.25, 0.12), 0x764c29, 0, 0.62, 0, infoSign);
-  mesh(box(0.9, 0.5, 0.1), 0x2f6a99, 0, 1.25, 0, infoSign);
+  mesh(box(0.9, 0.5, 0.1), 0x265fa8, 0, 1.25, 0, infoSign);
 
   const zc = document.createElement('canvas');
   zc.width = 64;
@@ -1236,7 +1689,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   });
 
   const infoSprite = new THREE.Sprite(
-    new THREE.SpriteMaterial({ map: makeBadgeTexture('#2b6b9e', 'i'), transparent: true }),
+    new THREE.SpriteMaterial({ map: makeBadgeTexture('#265fa8', 'i'), transparent: true }),
   );
   infoSprite.position.set(NEVA_POS.x, 1.45, NEVA_POS.z);
   infoSprite.scale.set(0.62, 0.62, 1);
@@ -1245,7 +1698,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   const alertTex = makeBadgeTexture('#dc3545', '!');
 
   // =========================================================================
-  // 12 VARIABLE-SIZED TRASH CANS
+  // 12 VARIABLE-SIZED TRASH CANS (outer 8 along middle walkway r = 14.0!)
   // =========================================================================
   const canDefs: Array<{ x: number; z: number; zone: TrashZone; size: TrashSize }> = [
     { x: -5.0, z: 4.3, zone: 'inner', size: 'small' },
@@ -1257,8 +1710,8 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
   for (let i = 0; i < 8; i++) {
     const a = ((i * 45 + 22.5) * Math.PI) / 180;
     canDefs.push({
-      x: Math.sin(a) * 14.5,
-      z: Math.cos(a) * 14.5,
+      x: Math.sin(a) * 14.0,
+      z: Math.cos(a) * 14.0,
       zone: 'outer',
       size: outerSizes[i],
     });
@@ -1287,6 +1740,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       opacity: 0.9,
       depthWrite: false,
     });
+    customMatsToDispose.push(ringMat);
     const progressRing = new THREE.Mesh(ringGeo, ringMat);
     progressRing.rotation.x = -Math.PI / 2;
     progressRing.position.y = 0.04;
@@ -1358,6 +1812,106 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       knocked: false,
       restoreProgress: 0,
       cooldown: 0,
+    };
+  });
+
+  // =========================================================================
+  // 20 BREAKABLE & KNOCKABLE PROPS (MACETEROS, CAJAS, CÁNTAROS DE GREDA)
+  // =========================================================================
+  const breakableDefs: Array<[number, number, number, BreakableKind]> = [
+    [3.4, 0.08, 3.4, 'pot'],
+    [-3.4, 0.08, 3.4, 'amphora'],
+    [3.4, 0.08, -3.4, 'amphora'],
+    [-3.4, 0.08, -3.4, 'pot'],
+    [7.2, 0.08, 0.8, 'crate'],
+    [-7.2, 0.08, -0.8, 'crate'],
+    [0.9, 0.08, 13.8, 'pot'],
+    [-0.9, 0.08, -13.8, 'pot'],
+    [13.8, 0.04, 1.8, 'crate'],
+    [-13.8, 0.04, -1.8, 'amphora'],
+    [8.2, 0.04, 18.8, 'pot'],
+    [-8.2, 0.04, 18.8, 'amphora'],
+    [18.8, 0.04, -8.2, 'crate'],
+    [-18.8, 0.04, 8.2, 'pot'],
+    [18.6, 0.04, 11.4, 'amphora'],
+    [-18.6, 0.04, -11.4, 'crate'],
+    // Up on the church terrace!
+    [-7.6, 3.0, -27.2, 'amphora'],
+    [7.6, 3.0, -27.2, 'pot'],
+    [-7.6, 3.0, -34.0, 'crate'],
+    [7.6, 3.0, -34.0, 'amphora'],
+  ];
+
+  const breakables: BreakableProp[] = breakableDefs.map(([bx, by, bz, kind], idx) => {
+    const g = new THREE.Group();
+    g.position.set(bx, by, bz);
+    scene.add(g);
+
+    const intactGroup = new THREE.Group();
+    g.add(intactGroup);
+    const debrisGroup = new THREE.Group();
+    debrisGroup.visible = false;
+    g.add(debrisGroup);
+
+    const shardColors =
+      kind === 'crate'
+        ? [0xb5834a, 0x8f6232, 0xd4a46a]
+        : kind === 'pot'
+          ? [0xc0623e, 0x99492c, 0x5c422a, 0xe05278]
+          : [0xb85e3c, 0xd47d56, 0x8c3f24, 0xeee0c8];
+
+    if (kind === 'pot') {
+      mesh(new THREE.CylinderGeometry(0.32, 0.22, 0.42, 8), 0xc0623e, 0, 0.21, 0, intactGroup);
+      mesh(new THREE.CylinderGeometry(0.35, 0.33, 0.09, 8), 0x9c4b2e, 0, 0.42, 0, intactGroup);
+      mesh(new THREE.IcosahedronGeometry(0.26, 0), 0x3b8036, 0, 0.58, 0, intactGroup);
+      mesh(roseGeo, idx % 2 === 0 ? 0xe04868 : 0xf5c84c, 0.12, 0.78, 0, intactGroup);
+    } else if (kind === 'crate') {
+      mesh(box(0.58, 0.48, 0.58), 0xb5834a, 0, 0.24, 0, intactGroup);
+      mesh(box(0.62, 0.07, 0.62), 0x8a5d2e, 0, 0.45, 0, intactGroup);
+      mesh(box(0.62, 0.07, 0.62), 0x8a5d2e, 0, 0.05, 0, intactGroup);
+    } else {
+      // pisco clay amphora
+      mesh(new THREE.CylinderGeometry(0.28, 0.16, 0.42, 8), 0xb85e3c, 0, 0.21, 0, intactGroup);
+      mesh(new THREE.CylinderGeometry(0.14, 0.28, 0.28, 8), 0xc96c47, 0, 0.56, 0, intactGroup);
+      mesh(new THREE.CylinderGeometry(0.16, 0.14, 0.1, 8), 0x914429, 0, 0.72, 0, intactGroup);
+      mesh(new THREE.CylinderGeometry(0.285, 0.285, 0.08, 8), 0xf0dfc4, 0, 0.34, 0, intactGroup);
+    }
+
+    const shards: BreakableProp['shards'] = [];
+    for (let s = 0; s < 6; s++) {
+      const sa = (s / 6) * Math.PI * 2 + idx * 0.4;
+      const geo =
+        kind === 'crate'
+          ? box(0.32, 0.06, 0.14)
+          : new THREE.DodecahedronGeometry(0.12 + (s % 2) * 0.04, 0);
+      const sm = mesh(geo, shardColors[s % shardColors.length], 0, 0.22, 0, debrisGroup);
+      const spd = 1.4 + (s % 3) * 0.55;
+      shards.push({
+        mesh: sm,
+        vx: Math.cos(sa) * spd,
+        vy: 1.8 + (s % 2) * 1.1,
+        vz: Math.sin(sa) * spd,
+        rx: 4 + (s % 3) * 2,
+        ry: 3 + (s % 2) * 3,
+        ox: Math.cos(sa) * 0.1,
+        oy: 0.2,
+        oz: Math.sin(sa) * 0.1,
+      });
+    }
+
+    return {
+      id: idx,
+      kind,
+      x: bx,
+      y: by,
+      z: bz,
+      radius: 0.85,
+      group: g,
+      intactGroup,
+      debrisGroup,
+      broken: false,
+      animT: 0,
+      shards,
     };
   });
 
@@ -1444,19 +1998,19 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       [-4.8, 0],
     ]),
     makeCaretaker(1, 0x2b6e7f, 0x3d4f5a, [
-      [15.4, 0],
-      [10.9, 10.9],
-      [0, 15.4],
-      [-10.9, 10.9],
-      [-15.4, 0],
-      [-10.9, -10.9],
-      [0, -15.4],
-      [10.9, -10.9],
+      [14.0, 0],
+      [9.9, 9.9],
+      [0, 14.0],
+      [-9.9, 9.9],
+      [-14.0, 0],
+      [-9.9, -9.9],
+      [0, -14.0],
+      [9.9, -9.9],
     ]),
   ];
 
   // =========================================================================
-  // 3 FAMILIES (2 ITEMS EACH TO STEAL!) + 2 BIG GUARD DOGS PER SECTOR (6 TOTAL!)
+  // 3 FAMILIES (2 ITEMS EACH) + 6 BIG GUARD DOGS
   // =========================================================================
   const makeStealItemMesh = (kind: 'bag' | 'hat' | 'thermos' | 'basket', color: number): THREE.Group => {
     const g = new THREE.Group();
@@ -1472,79 +2026,12 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       mesh(new THREE.CylinderGeometry(0.13, 0.13, 0.52, 8), color, 0, 0.26, 0, g);
       mesh(new THREE.CylinderGeometry(0.145, 0.145, 0.12, 8), 0xf4efe2, 0, 0.54, 0, g);
     } else {
-      // basket
       mesh(new THREE.CylinderGeometry(0.28, 0.22, 0.32, 8), 0xc49258, 0, 0.16, 0, g);
       mesh(box(0.42, 0.06, 0.42), color, 0, 0.32, 0, g);
       mesh(new THREE.TorusGeometry(0.22, 0.032, 5, 10, Math.PI), 0x8a5a32, 0, 0.32, 0, g);
     }
     return g;
   };
-
-  const familyConfigs: Array<{
-    colorName: string;
-    bagColor: number;
-    shirtColor: number;
-    kidShirt: number;
-    candyColor: number;
-    kidX: number;
-    kidZ: number;
-    parentX: number;
-    parentZ: number;
-    benchX: number;
-    benchZ: number;
-    benchRot: number;
-    item2Kind: 'hat' | 'thermos' | 'basket';
-    item2Label: string;
-  }> = [
-    {
-      colorName: 'rojo',
-      bagColor: 0xd94343,
-      shirtColor: 0xb83b3b,
-      kidShirt: 0xf27d9b,
-      candyColor: 0xff4fa3,
-      kidX: -8.6,
-      kidZ: 13.8,
-      parentX: -7.5,
-      parentZ: 12.7,
-      benchX: -12.6,
-      benchZ: 11.4,
-      benchRot: 0.72,
-      item2Kind: 'hat',
-      item2Label: 'sombrero rojo',
-    },
-    {
-      colorName: 'azul',
-      bagColor: 0x3275c7,
-      shirtColor: 0x2b5e9c,
-      kidShirt: 0x62c1e5,
-      candyColor: 0x38e0b6,
-      kidX: 12.8,
-      kidZ: 10.6,
-      parentX: 11.6,
-      parentZ: 9.6,
-      benchX: 16.0,
-      benchZ: 5.8,
-      benchRot: -1.18,
-      item2Kind: 'thermos',
-      item2Label: 'termo azul',
-    },
-    {
-      colorName: 'morado',
-      bagColor: 0x8b46b5,
-      shirtColor: 0x6f3991,
-      kidShirt: 0xf7b84b,
-      candyColor: 0xff8a2b,
-      kidX: 15.6,
-      kidZ: -25.0,
-      parentX: 14.3,
-      parentZ: -23.7,
-      benchX: 11.8,
-      benchZ: -20.5,
-      benchRot: -0.78,
-      item2Kind: 'basket',
-      item2Label: 'canasta morada',
-    },
-  ];
 
   const families: FamilyEntity[] = familyConfigs.map((cfg, idx) => {
     makeBench(cfg.benchX, cfg.benchZ, cfg.benchRot, cfg.bagColor);
@@ -1622,7 +2109,6 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     alertSprite.visible = false;
     parentGroup.add(alertSprite);
 
-    // Place 2 stealable items side-by-side along the bench!
     const bxOff = Math.cos(cfg.benchRot) * 0.56;
     const bzOff = -Math.sin(cfg.benchRot) * 0.56;
     const makeItem = (itemId: number, label: string, kind: 'bag' | 'hat' | 'thermos' | 'basket', side: number): StealItem => {
@@ -1660,7 +2146,10 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
       kidX: cfg.kidX,
       kidZ: cfg.kidZ,
       kidTumbleTimer: 0,
+      kidTumbleAge: 0,
       kidTumbleAngle: 0,
+      kidRollDir: idx % 2 === 0 ? 1 : -1,
+      kidBouncePlayed: false,
       kidKnockedOnce: false,
       lollipop,
       carriedLollipop,
@@ -1686,7 +2175,7 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     };
   });
 
-  // 2 BIG GUARD DOGS PER KID SECTOR (6 TOTAL!) — they only push Kopos away!
+  // 2 BIG GUARD DOGS PER KID SECTOR (6 TOTAL)
   const makeBigGuardDog = (
     id: number,
     familyId: number,
@@ -1699,15 +2188,12 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     angle: number,
   ): GuardDogEntity => {
     const g = new THREE.Group();
-    g.scale.setScalar(0.92); // unmistakably BIGGER than 0.58x Kopos!
+    g.scale.setScalar(0.92);
     scene.add(g);
 
-    // Muscular dark body
     mesh(box(0.68, 0.58, 1.18), coatColor, 0, 0.85, 0, g);
     mesh(box(0.7, 0.22, 0.55), accentColor, 0, 0.72, 0.24, g);
-    // Collar
     mesh(box(0.56, 0.14, 0.18), 0x8f2828, 0, 1.05, 0.52, g);
-    // Head & snout
     const dHead = new THREE.Group();
     dHead.position.set(0, 1.24, 0.68);
     g.add(dHead);
@@ -1763,8 +2249,8 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const guardDogs: GuardDogEntity[] = [];
   const dogColors: Array<[number, number]> = [
-    [0x4d3726, 0xa87c4b], // shepherd brown & tan
-    [0x2b2624, 0x8f5b32], // rottweiler black & rust
+    [0x4d3726, 0xa87c4b],
+    [0x2b2624, 0x8f5b32],
   ];
   families.forEach((f, idx) => {
     for (let d = 0; d < 2; d++) {
@@ -1813,10 +2299,9 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
         mesh(boneKnuckleGeo, 0xfff6dc, sx, sy, 0, bonePivot, 0x997014);
       }
     }
-    const halo = new THREE.Mesh(
-      boneHaloGeo,
-      new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.6 }),
-    );
+    const haloMat = new THREE.MeshBasicMaterial({ color: 0xffd23f, transparent: true, opacity: 0.6 });
+    customMatsToDispose.push(haloMat);
+    const halo = new THREE.Mesh(boneHaloGeo, haloMat);
     group.add(halo);
     return { id, label, group, baseY: y, x, z, collected: false, unlocked: false };
   };
@@ -1827,8 +2312,8 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const stars: StarEntity[] = [
     makeBone('trash_inner', 'Hueso de la Plaza (4 Botes)', 0, 1.35, 4.6),
-    makeBone('trash_outer', 'Hueso del Jardín (8 Botes)', 0, 1.35, 14.5),
-    makeBone('candy', 'Hueso de los Dulces', 2.6, 1.35, -15.8),
+    makeBone('trash_outer', 'Hueso del Jardín (8 Botes)', 0, 1.35, 14.0),
+    makeBone('candy', 'Hueso de los Dulces', 3.0, 1.35, -19.0),
     makeBone('kids', 'Hueso de los Niños', -3.2, 1.35, -3.2),
     makeBone('parkour_west', 'Hueso Tórtola Oeste', wEnd.x, wEnd.topY + 1.15, wEnd.z),
     makeBone('parkour_east', 'Hueso Tórtola Este', eEnd.x, eEnd.topY + 1.15, eEnd.z),
@@ -1837,9 +2322,8 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
 
   const cleanup = () => {
     texturesToDispose.forEach((t) => t.dispose());
-    waterMat.dispose();
+    customMatsToDispose.forEach((m) => m.dispose());
     dropGeo.dispose();
-    dropMat.dispose();
     boneShaftGeo.dispose();
     boneKnuckleGeo.dispose();
     boneHaloGeo.dispose();
@@ -1852,6 +2336,8 @@ export function buildPiscoElquiWorld(scene: THREE.Scene): WorldRefs {
     caretakers,
     families,
     guardDogs,
+    hidingBushes,
+    breakables,
     doves,
     midna: {
       group: midnaGroup,

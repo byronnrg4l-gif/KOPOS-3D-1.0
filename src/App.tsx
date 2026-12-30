@@ -13,6 +13,8 @@ import {
   Cat,
   Feather,
   Users,
+  EyeOff,
+  Hammer,
 } from 'lucide-react';
 import { buildKopos } from './koposModel';
 import {
@@ -21,19 +23,23 @@ import {
   STAIR_END_Z,
   STAIR_START_Z,
   TERRACE_END_Z,
+  TERRACE_HALF_W,
   type StealItem,
 } from './worldBuilder';
 import {
   playBagDrop,
   playBagGrab,
   playBigDogBark,
+  playBushRustle,
   playCandyEat,
   playDoveChirp,
   playJump,
   playKick,
+  playKidBounce,
   playKidTumble,
   playMidnaPurr,
   playNevaGreet,
+  playPropBreak,
   playShoo,
   playStarFanfare,
   playTrashKnock,
@@ -49,6 +55,7 @@ type NearbyAction =
   | { type: 'grab_item'; familyId: number; itemId: number; label: string }
   | { type: 'candy'; familyId: number; label: string }
   | { type: 'trash'; id: number; label: string }
+  | { type: 'breakable'; id: number; label: string }
   | { type: 'neva'; label: string }
   | { type: 'midna'; label: string };
 
@@ -62,6 +69,8 @@ interface GameHudState {
   kidsKnocked: number;
   kidsTotal: number;
   kidsWon: boolean;
+  propsBroken: number;
+  propsTotal: number;
   dovesCaught: number;
   midnaAccepted: boolean;
   bonesCollected: number;
@@ -69,6 +78,7 @@ interface GameHudState {
   jumpsLeft: number;
   carriedLabel: string | null;
   carryingCandy: boolean;
+  hiddenInBush: boolean;
   nearby: NearbyAction;
   alertText: string | null;
   toast: string | null;
@@ -83,8 +93,10 @@ const INITIAL_HUD: GameHudState = {
   candiesDelivered: 0,
   candyWon: false,
   kidsKnocked: 0,
-  kidsTotal: 10,
+  kidsTotal: 15,
   kidsWon: false,
+  propsBroken: 0,
+  propsTotal: 20,
   dovesCaught: 0,
   midnaAccepted: false,
   bonesCollected: 0,
@@ -92,6 +104,7 @@ const INITIAL_HUD: GameHudState = {
   jumpsLeft: 2,
   carriedLabel: null,
   carryingCandy: false,
+  hiddenInBush: false,
   nearby: { type: 'none' },
   alertText: null,
   toast: null,
@@ -156,9 +169,9 @@ export default function App() {
 
     const scene = new THREE.Scene();
     scene.background = new THREE.Color(0x8fc7ee);
-    scene.fog = new THREE.Fog(0x8fc7ee, 50, 122);
+    scene.fog = new THREE.Fog(0x8fc7ee, 56, 138);
 
-    const cam = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 260);
+    const cam = new THREE.PerspectiveCamera(55, window.innerWidth / window.innerHeight, 0.1, 280);
     const ren = new THREE.WebGLRenderer({
       antialias: !isSoftwareGl,
       powerPreference: 'high-performance',
@@ -176,11 +189,11 @@ export default function App() {
     };
     window.addEventListener('resize', onResize);
 
-    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a60, 0.78));
-    const sun = new THREE.DirectionalLight(0xfff1d6, 0.75);
-    sun.position.set(16, 28, 12);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0x8a7a60, 0.8));
+    const sun = new THREE.DirectionalLight(0xfff1d6, 0.78);
+    sun.position.set(18, 32, 14);
     sun.castShadow = true;
-    Object.assign(sun.shadow.camera, { left: -46, right: 46, top: 46, bottom: -46 });
+    Object.assign(sun.shadow.camera, { left: -52, right: 52, top: 52, bottom: -52 });
     sun.shadow.mapSize.set(1024, 1024);
     scene.add(sun);
 
@@ -196,6 +209,7 @@ export default function App() {
 
     const totalKids = world.families.length + world.playground.extraKids.length;
     const totalBones = world.stars.length;
+    const totalProps = world.breakables.length;
 
     const puffs: PuffParticle[] = [];
     const puffGeo = new THREE.IcosahedronGeometry(0.14, 0);
@@ -247,6 +261,9 @@ export default function App() {
     let trashAngerTimer = 0;
     let carriedItem: { familyId: number; itemId: number } | null = null;
     let carriedCandyFamilyId: number | null = null;
+    let hiddenInBush = false;
+    let lastHiddenBushId: number | null = null;
+    let hideToastCooldown = 0;
     let kickInvuln = 0;
     let kidTumbleToastCooldown = 0;
     let dogPushToastCooldown = 0;
@@ -294,23 +311,69 @@ export default function App() {
       return true;
     };
 
+    // Juicy physical fall-and-bounce curve for kids!
+    const computeKidBounce = (
+      age: number,
+      duration: number,
+      baseY: number,
+      x: number,
+      z: number,
+      bouncePlayed: boolean,
+    ): { y: number; rotX: number; rotZ: number; hitBounce: boolean } => {
+      const TOTAL_RISE = 0.25;
+      if (age < 0.26) {
+        // Pop backward off feet!
+        const k = age / 0.26;
+        return {
+          y: baseY + Math.sin(k * Math.PI) * 0.62,
+          rotX: -k * (Math.PI * 0.56),
+          rotZ: Math.sin(k * Math.PI) * 0.28,
+          hitBounce: false,
+        };
+      }
+      const bAge = age - 0.26;
+      const hitBounce = !bouncePlayed && bAge >= 0.02;
+      if (bAge < 0.02) {
+        return { y: baseY + 0.12, rotX: -Math.PI * 0.52, rotZ: 0.2, hitBounce: false };
+      }
+      if (duration < TOTAL_RISE) {
+        // Springy push-up back to standing
+        const up = Math.max(0, duration / TOTAL_RISE);
+        return {
+          y: baseY + 0.14 * up + Math.sin((1 - up) * Math.PI) * 0.18,
+          rotX: -up * (Math.PI * 0.48),
+          rotZ: Math.sin(up * Math.PI) * 0.14,
+          hitBounce,
+        };
+      }
+      // Two crisp damped bounces on the ground!
+      const bounceH = Math.abs(Math.sin(bAge * 9.5)) * Math.exp(-bAge * 3.1) * 0.58;
+      const wobble = Math.sin(bAge * 13.0) * Math.exp(-bAge * 3.2) * 0.22;
+      return {
+        y: baseY + 0.15 + bounceH,
+        rotX: -Math.PI * 0.49 + wobble * 0.5,
+        rotZ: wobble,
+        hitBounce,
+      };
+    };
+
     const groundAt = (x: number, z: number, currentY: number): number => {
       let h = 0;
-      if (Math.abs(x) < 8 && z <= STAIR_END_Z && z > TERRACE_END_Z) h = Math.max(h, 3);
-      else if (Math.abs(x) < 3 && z <= STAIR_START_Z && z > STAIR_END_Z) {
+      if (Math.abs(x) < TERRACE_HALF_W && z <= STAIR_END_Z && z > TERRACE_END_Z) h = Math.max(h, 3);
+      else if (Math.abs(x) < 3.2 && z <= STAIR_START_Z && z > STAIR_END_Z) {
         h = Math.max(h, 0.3 * Math.min(10, Math.floor((STAIR_START_Z - z) / 0.4) + 1));
       }
       const r = Math.hypot(x, z);
-      if (r < 18.4) h = Math.max(h, 0.04);
+      if (r < 22.2) h = Math.max(h, 0.04);
       if (r < 8.6) h = Math.max(h, 0.09);
-      if (Math.abs(x) < 1.38 && Math.abs(z) < 19.4) h = Math.max(h, 0.13);
-      if (Math.abs(z) < 1.38 && Math.abs(x) < 19.4) h = Math.max(h, 0.13);
+      if (Math.abs(x) < 1.38 && Math.abs(z) < 23.4) h = Math.max(h, 0.13);
+      if (Math.abs(z) < 1.38 && Math.abs(x) < 23.4) h = Math.max(h, 0.13);
       if (
         currentY >= 0.32 &&
         r > OUTER_WALL_RADIUS - 0.55 &&
         r < OUTER_WALL_RADIUS + 0.55 &&
-        Math.abs(x) > 2.8 &&
-        Math.abs(z) > 2.8
+        Math.abs(x) > 3.0 &&
+        Math.abs(z) > 3.0
       ) {
         h = Math.max(h, 0.78);
       }
@@ -327,28 +390,41 @@ export default function App() {
 
     const isFree = (a: number, b: number, py: number): boolean => {
       const r = Math.hypot(a, b);
-      if (r > 49) return false;
-      if (Math.abs(a) < 4.35 && b < -25.05 && b > -33.35 && py < 7.35) return false;
-      if (Math.abs(a) < 1.85 && b < -23.05 && b > -26.15 && py < 8.1) return false;
-      if (Math.hypot(a, b + 24.6) < 1.35 && py >= 8.5 && py < 10.95) return false;
-      if (Math.abs(a) < 8.25 && b < STAIR_END_Z + 0.25 && b > TERRACE_END_Z - 0.2 && py < 2.55) {
-        const onStairs = Math.abs(a) < 2.9 && b > STAIR_END_Z - 0.3;
+      if (r > 58) return false;
+      // Enlarged white & blue church main nave (only block below eave y=8.4)
+      if (Math.abs(a) < 5.15 && b < -29.25 && b > -39.15 && py < 8.4) return false;
+      // Grand front bell tower (only block below tower deck y=9.35)
+      if (Math.abs(a) < 2.25 && b < -26.55 && b > -30.25 && py < 9.35) return false;
+      // Upper octagonal belfry drum
+      if (Math.hypot(a, b + 28.4) < 1.6 && py >= 9.65 && py < 12.6) return false;
+      // Two large greda tinajas flanking the top of the church staircase!
+      if (py >= 2.5 && py < 5.0) {
+        const tz = STAIR_END_Z - 0.92;
+        if (Math.hypot(a + 4.05, b - tz) < 0.85) return false;
+        if (Math.hypot(a - 4.05, b - tz) < 0.85) return false;
+      }
+      // Enlarged terrace side walls unless climbing stairs or above
+      if (Math.abs(a) < TERRACE_HALF_W + 0.25 && b < STAIR_END_Z + 0.25 && b > TERRACE_END_Z - 0.2 && py < 2.55) {
+        const onStairs = Math.abs(a) < 3.1 && b > STAIR_END_Z - 0.3;
         if (!onStairs) return false;
       }
-      if (Math.abs(a) < 3 && b <= STAIR_START_Z && b > STAIR_END_Z) {
+      if (Math.abs(a) < 3.2 && b <= STAIR_START_Z && b > STAIR_END_Z) {
         const stairY = 0.3 * Math.min(10, Math.floor((STAIR_START_Z - b) / 0.4) + 1);
         if (stairY - py > 0.55) return false;
       }
+      // Low perimeter stone wall (jumpable!)
       if (
         py < 0.55 &&
         r > OUTER_WALL_RADIUS - 0.48 &&
         r < OUTER_WALL_RADIUS + 0.48 &&
-        Math.abs(a) > 2.8 &&
-        Math.abs(b) > 2.8
+        Math.abs(a) > 3.0 &&
+        Math.abs(b) > 3.0
       ) {
         return false;
       }
+      // Fountain basin
       if (r < 2.4 && py < 0.62) return false;
+      // Neva resting rug
       if (Math.hypot(a - world.neva.x, b - world.neva.z) < 0.98) return false;
       return true;
     };
@@ -382,6 +458,18 @@ export default function App() {
       setMidnaOpen(false);
     };
     acceptMidnaRef.current = acceptMidnaMissions;
+
+    const breakProp = (id: number) => {
+      const bp = world.breakables[id];
+      if (!bp || bp.broken) return;
+      bp.broken = true;
+      bp.animT = 0;
+      bp.intactGroup.visible = false;
+      bp.debrisGroup.visible = true;
+      playPropBreak();
+      const burstCol = bp.kind === 'crate' ? 0xd4a46a : bp.kind === 'pot' ? 0xe05278 : 0xd47d56;
+      spawnBurst(bp.x, bp.y + 0.4, bp.z, burstCol, 10, 2.2, 0.45, 0.95);
+    };
 
     const knockTrashCan = (canId: number) => {
       const can = world.trashCans[canId];
@@ -448,7 +536,7 @@ export default function App() {
 
       const allOffBench = f.items.every((it) => it.state !== 'bench');
       if (allOffBench) {
-        showToast(`¡Robaste ${item.label} (2/2)! ¡Cuidado, los perros te persiguen!`, 3.2);
+        showToast(`¡Robaste ${item.label} (2/2)! ¡Escóndete en un arbusto si te siguen los perros!`, 3.2);
       } else {
         showToast(`¡Robaste ${item.label} (1/2)! ¡Corre de los perros y suéltalo (F)!`, 3.2);
       }
@@ -512,6 +600,9 @@ export default function App() {
       f.lollipop.visible = false;
       f.carriedLollipop.visible = true;
       f.kidTumbleTimer = 2.6;
+      f.kidTumbleAge = 0;
+      f.kidBouncePlayed = false;
+      f.kidRollDir = Math.random() > 0.5 ? 1 : -1;
       const wasCounted = f.kidKnockedOnce;
       f.kidKnockedOnce = true;
       playBagGrab();
@@ -520,7 +611,7 @@ export default function App() {
       if (!wasCounted && !kidsWon && getKnockedKidsCount() >= totalKids) {
         registerKidKnock(false);
       } else {
-        showToast('¡Tienes el dulce! ¡Llévaselo a Neva en la iglesia sin que te alcancen los perros!', 3.6);
+        showToast('¡Tienes el dulce! ¡Llévaselo a Neva o escóndete en los arbustos!', 3.6);
       }
     };
 
@@ -553,18 +644,17 @@ export default function App() {
     const triggerNearbyAction = () => {
       unlockAudio();
       const px = kopos.position.x;
+      const py = kopos.position.y;
       const pz = kopos.position.z;
 
       if (carriedCandyFamilyId !== null && Math.hypot(px - world.neva.x, pz - world.neva.z) < 3.6) {
         deliverCandyToNeva();
         return;
       }
-
       if (carriedItem !== null) {
         dropCarriedItem();
         return;
       }
-
       if (Math.hypot(px - world.midna.x, pz - world.midna.z) < 3.6) {
         const nextOpen = !midnaOpenRef.current;
         setMidnaOpen(nextOpen);
@@ -572,7 +662,6 @@ export default function App() {
         if (nextOpen) playMidnaPurr();
         return;
       }
-
       if (Math.hypot(px - world.neva.x, pz - world.neva.z) < 2.8) {
         const nextOpen = !nevaOpenRef.current;
         setNevaOpen(nextOpen);
@@ -580,7 +669,6 @@ export default function App() {
         if (nextOpen) playNevaGreet();
         return;
       }
-
       if (carriedCandyFamilyId === null) {
         for (const f of world.families) {
           for (const item of f.items) {
@@ -593,7 +681,6 @@ export default function App() {
           }
         }
       }
-
       for (const f of world.families) {
         if (!f.candyTaken && f.parentState !== 'guarding') {
           if (Math.hypot(px - f.kidX, pz - f.kidZ) < 2.15) {
@@ -602,10 +689,15 @@ export default function App() {
           }
         }
       }
-
+      for (const bp of world.breakables) {
+        if (!bp.broken && Math.abs(py - bp.y) < 1.2 && Math.hypot(px - bp.x, pz - bp.z) < 1.8) {
+          breakProp(bp.id);
+          return;
+        }
+      }
       let best: { id: number; d: number } | null = null;
       for (const can of world.trashCans) {
-        if (!can.knocked && kopos.position.y < 1.2) {
+        if (!can.knocked && py < 1.2) {
           const d = Math.hypot(px - can.x, pz - can.z);
           if (d < 2.15 && (!best || d < best.d)) best = { id: can.id, d };
         }
@@ -617,6 +709,7 @@ export default function App() {
     const resetGame = () => {
       kopos.position.set(SPAWN.x, 0.13, SPAWN.z);
       kopos.rotation.y = Math.PI;
+      kopos.scale.setScalar(KOPOS_SCALE);
       yaw = 0;
       pitch = 0.46;
       vy = 0;
@@ -633,6 +726,9 @@ export default function App() {
       trashAngerTimer = 0;
       carriedItem = null;
       carriedCandyFamilyId = null;
+      hiddenInBush = false;
+      lastHiddenBushId = null;
+      hideToastCooldown = 0;
       kickInvuln = 0;
       kidTumbleToastCooldown = 0;
       dogPushToastCooldown = 0;
@@ -653,6 +749,21 @@ export default function App() {
         can.litterGroup.visible = false;
         can.progressRing.visible = false;
       }
+      for (const bp of world.breakables) {
+        bp.broken = false;
+        bp.animT = 0;
+        bp.intactGroup.visible = true;
+        bp.debrisGroup.visible = false;
+        for (const s of bp.shards) {
+          s.mesh.position.set(s.ox, s.oy, s.oz);
+          s.mesh.rotation.set(0, 0, 0);
+        }
+      }
+      for (const b of world.hidingBushes) {
+        b.rustle = 0;
+        b.group.scale.set(1, 1, 1);
+        b.group.rotation.z = 0;
+      }
       for (const ct of world.caretakers) {
         ct.x = ct.patrolPoints[0][0];
         ct.z = ct.patrolPoints[0][1];
@@ -667,9 +778,11 @@ export default function App() {
         f.lollipop.visible = true;
         f.carriedLollipop.visible = false;
         f.kidTumbleTimer = 0;
+        f.kidTumbleAge = 0;
         f.kidTumbleAngle = 0;
+        f.kidBouncePlayed = false;
         f.kidKnockedOnce = false;
-        f.kidGroup.rotation.x = 0;
+        f.kidGroup.rotation.set(0, Math.atan2(f.parentHomeX - f.kidX, f.parentHomeZ - f.kidZ), 0);
         f.parentX = f.parentHomeX;
         f.parentZ = f.parentHomeZ;
         f.parentState = 'guarding';
@@ -713,9 +826,11 @@ export default function App() {
       }
       for (const ek of world.playground.extraKids) {
         ek.tumbleTimer = 0;
+        ek.tumbleAge = 0;
         ek.tumbleAngle = 0;
+        ek.bouncePlayed = false;
         ek.knockedOnce = false;
-        ek.group.rotation.x = 0;
+        ek.group.rotation.set(0, 0, 0);
       }
       for (const st of world.stars) {
         st.collected = false;
@@ -868,6 +983,82 @@ export default function App() {
       frameId = window.setTimeout(poll, 5);
     }
 
+    function updateHidingBushes(dt: number, t: number) {
+      if (hideToastCooldown > 0) hideToastCooldown -= dt;
+      const px = kopos.position.x;
+      const py = kopos.position.y;
+      const pz = kopos.position.z;
+
+      let insideId: number | null = null;
+      for (const b of world.hidingBushes) {
+        if (Math.abs(py - b.y) < 1.25 && Math.hypot(px - b.x, pz - b.z) < b.radius) {
+          insideId = b.id;
+        }
+        if (b.rustle > 0) {
+          b.rustle = Math.max(0, b.rustle - dt * 2.2);
+          b.group.rotation.z = Math.sin(t * 28 + b.id) * 0.08 * b.rustle;
+          const sc = 1 + Math.sin(t * 22) * 0.04 * b.rustle;
+          b.group.scale.set(sc, 1 / sc, sc);
+        } else {
+          b.group.rotation.z = 0;
+          b.group.scale.set(1, 1, 1);
+        }
+      }
+
+      const wasHidden = hiddenInBush;
+      hiddenInBush = insideId !== null;
+      if (insideId !== null && insideId !== lastHiddenBushId) {
+        const b = world.hidingBushes[insideId];
+        if (b) {
+          b.rustle = 1.0;
+          spawnBurst(px, py + 0.45, pz, 0x4ca64a, 7, 1.5, 0.4, 0.85);
+          playBushRustle();
+        }
+        if (!wasHidden && hideToastCooldown <= 0) {
+          hideToastCooldown = 2.8;
+          showToast('¡Escondido en el arbusto! Los perros no te ven', 2.2);
+        }
+      } else if (!hiddenInBush && lastHiddenBushId !== null) {
+        const b = world.hidingBushes[lastHiddenBushId];
+        if (b) {
+          b.rustle = 0.7;
+          playBushRustle();
+        }
+      }
+      lastHiddenBushId = insideId;
+
+      const targetScale = hiddenInBush ? KOPOS_SCALE * 0.76 : KOPOS_SCALE;
+      const curScale = kopos.scale.x;
+      kopos.scale.setScalar(curScale + (targetScale - curScale) * Math.min(1, dt * 10));
+    }
+
+    function updateBreakables(dt: number) {
+      const px = kopos.position.x;
+      const py = kopos.position.y;
+      const pz = kopos.position.z;
+
+      for (const bp of world.breakables) {
+        if (!bp.broken) {
+          if (Math.abs(py - bp.y) < 1.1 && Math.hypot(px - bp.x, pz - bp.z) < bp.radius) {
+            breakProp(bp.id);
+          }
+          continue;
+        }
+        if (bp.animT < 1.2) {
+          bp.animT = Math.min(1.2, bp.animT + dt);
+          const tt = bp.animT;
+          for (const s of bp.shards) {
+            const sx = s.ox + s.vx * tt * 0.6;
+            const sz = s.oz + s.vz * tt * 0.6;
+            const rawY = s.oy + s.vy * tt - 4.9 * tt * tt;
+            const sy = rawY < 0.06 ? 0.06 + Math.abs(rawY - 0.06) * Math.exp(-tt * 3.5) * 0.35 : rawY;
+            s.mesh.position.set(sx, sy, sz);
+            s.mesh.rotation.set(s.rx * tt, s.ry * tt, 0);
+          }
+        }
+      }
+    }
+
     function updateCaretakers(dt: number, t: number) {
       if (trashAngerTimer > 0) trashAngerTimer -= dt;
       const claimedIds = new Set<number>();
@@ -909,7 +1100,7 @@ export default function App() {
         let speed = 2.1;
 
         const canChase =
-          trashAngerTimer > 0 && kopos.position.y < 1.25 && dKopos < 8.5 && ct.shooCooldown <= 0;
+          !hiddenInBush && trashAngerTimer > 0 && kopos.position.y < 1.25 && dKopos < 8.5 && ct.shooCooldown <= 0;
 
         if (canChase && (ct.targetCanId === null || dKopos < 3.8)) {
           ct.chasingKopos = true;
@@ -1015,18 +1206,26 @@ export default function App() {
           if (item.cooldown > 0) item.cooldown -= dt;
         }
 
+        // Juicy fall-and-bounce animation for family kids!
         if (f.kidTumbleTimer > 0) {
           f.kidTumbleTimer -= dt;
-          f.kidTumbleAngle += (1 - f.kidTumbleAngle) * Math.min(1, dt * 11);
-          f.kidGroup.rotation.x = -f.kidTumbleAngle * (Math.PI * 0.48);
-          f.kidGroup.position.y = 0.24;
+          f.kidTumbleAge += dt;
+          const b = computeKidBounce(f.kidTumbleAge, f.kidTumbleTimer, 0.08, f.kidX, f.kidZ, f.kidBouncePlayed);
+          if (b.hitBounce) {
+            f.kidBouncePlayed = true;
+            playKidBounce();
+            spawnBurst(f.kidX, 0.2, f.kidZ, 0xe8d9be, 6, 1.5, 0.35, 0.85);
+          }
+          f.kidGroup.position.y = b.y;
+          f.kidGroup.rotation.x = b.rotX;
+          f.kidGroup.rotation.z = b.rotZ * f.kidRollDir;
         } else {
-          f.kidTumbleAngle += (0 - f.kidTumbleAngle) * Math.min(1, dt * 9);
-          f.kidGroup.rotation.x = -f.kidTumbleAngle * (Math.PI * 0.48);
+          f.kidGroup.rotation.x += (0 - f.kidGroup.rotation.x) * Math.min(1, dt * 10);
+          f.kidGroup.rotation.z += (0 - f.kidGroup.rotation.z) * Math.min(1, dt * 10);
           f.kidGroup.position.y = 0.08 + Math.abs(Math.sin(t * 2.5 + f.id)) * 0.06;
         }
 
-        // Auto-grab uncarried bench/ground item on close contact (only if hands/mouth free)
+        // Auto-grab uncarried bench/ground item on close contact
         if (carriedItem === null && carriedCandyFamilyId === null && py < 1.1) {
           for (const item of f.items) {
             if (
@@ -1078,13 +1277,13 @@ export default function App() {
           f.alertSprite.visible = false;
           const dKid = Math.hypot(px - f.kidX, pz - f.kidZ);
           const dPar = Math.hypot(px - f.parentX, pz - f.parentZ);
-          if (dKid < 6) {
+          if (!hiddenInBush && dKid < 6) {
             const look = Math.atan2(px - f.parentX, pz - f.parentZ);
             let dy = look - f.parentYaw;
             dy = Math.atan2(Math.sin(dy), Math.cos(dy));
             f.parentYaw += dy * Math.min(1, dt * 7);
           }
-          if (!f.candyTaken && py < 1.3 && kickInvuln <= 0 && (dKid < 2.55 || dPar < 1.85)) {
+          if (!hiddenInBush && !f.candyTaken && py < 1.3 && kickInvuln <= 0 && (dKid < 2.55 || dPar < 1.85)) {
             kickInvuln = 0.75;
             f.kickTimer = 0.45;
             applyKnockback(f.kidX, f.kidZ, 9.6, 5.0);
@@ -1093,22 +1292,29 @@ export default function App() {
             showToast(`¡El papá te pateó! ¡Quítale las 2 cosas (${f.colorName}) de la banca!`, 2.9);
           }
         } else if (f.parentState === 'chasing') {
-          f.alertSprite.visible = true;
-          moveTargetX = px;
-          moveTargetZ = pz;
-          speed = 4.6;
-          if (Math.hypot(px - f.parentX, pz - f.parentZ) < 1.25) {
-            const target = activeItem && activeItem.state === 'kopos' ? activeItem : getCarriedStealItem();
-            if (target && target.familyId === f.id) {
-              if (carriedItem?.familyId === f.id && carriedItem?.itemId === target.id) {
-                carriedItem = null;
+          if (hiddenInBush) {
+            f.alertSprite.visible = false;
+            moveTargetX = f.parentHomeX;
+            moveTargetZ = f.parentHomeZ;
+            speed = 2.0;
+          } else {
+            f.alertSprite.visible = true;
+            moveTargetX = px;
+            moveTargetZ = pz;
+            speed = 4.6;
+            if (Math.hypot(px - f.parentX, pz - f.parentZ) < 1.25) {
+              const target = activeItem && activeItem.state === 'kopos' ? activeItem : getCarriedStealItem();
+              if (target && target.familyId === f.id) {
+                if (carriedItem?.familyId === f.id && carriedItem?.itemId === target.id) {
+                  carriedItem = null;
+                }
+                target.state = 'parent';
+                f.targetItemId = target.id;
+                playBagDrop();
+                showToast(`¡El papá recuperó ${target.label}! Vuelve a la banca.`, 2.4);
               }
-              target.state = 'parent';
-              f.targetItemId = target.id;
-              playBagDrop();
-              showToast(`¡El papá recuperó ${target.label}! Vuelve a la banca.`, 2.4);
+              f.parentState = 'returning';
             }
-            f.parentState = 'returning';
           }
         } else if (f.parentState === 'fetching') {
           f.alertSprite.visible = true;
@@ -1164,12 +1370,15 @@ export default function App() {
           }
         }
 
-        // Bump family kid to knock them down (and grab candy when parent distracted + 2 items off bench!)
+        // Bump family kid to knock them down
         if (f.parentState !== 'guarding' && py < 1.3 && Math.hypot(px - f.kidX, pz - f.kidZ) < 1.45) {
           if (!f.candyTaken && carriedCandyFamilyId !== f.id) {
             takeCandy(f.id);
           } else if (f.kidTumbleTimer <= 0) {
-            f.kidTumbleTimer = 2.5;
+            f.kidTumbleTimer = 2.6;
+            f.kidTumbleAge = 0;
+            f.kidBouncePlayed = false;
+            f.kidRollDir = Math.random() > 0.5 ? 1 : -1;
             const wasCounted = f.kidKnockedOnce;
             f.kidKnockedOnce = true;
             playKidTumble();
@@ -1237,7 +1446,6 @@ export default function App() {
         }
       }
 
-      // Auto-deliver candy to Neva when Kopos arrives at the foot of the church!
       if (
         carriedCandyFamilyId !== null &&
         Math.hypot(px - world.neva.x, pz - world.neva.z) < 2.85 &&
@@ -1258,8 +1466,9 @@ export default function App() {
         if (dog.pushCooldown > 0) dog.pushCooldown -= dt;
         if (dog.lungeTimer > 0) dog.lungeTimer -= dt;
 
-        const chasingForCandy = carriedCandyFamilyId !== null;
-        const chasingForItem = carriedItem !== null && carriedItem.familyId === dog.familyId;
+        // If Kopos is hidden inside a bush, dogs lose sight of him!
+        const chasingForCandy = !hiddenInBush && carriedCandyFamilyId !== null;
+        const chasingForItem = !hiddenInBush && carriedItem !== null && carriedItem.familyId === dog.familyId;
         const chasing = chasingForCandy || chasingForItem;
 
         if (chasing) {
@@ -1329,7 +1538,6 @@ export default function App() {
             }
           }
         } else {
-          // Orbit smoothly around the kid sector (walk back toward orbit ring if returning from a chase)
           dog.angle += dog.orbitSpeed * dt;
           const targetX = dog.centerX + Math.cos(dog.angle) * dog.orbitRadius;
           const targetZ = dog.centerZ + Math.sin(dog.angle) * dog.orbitRadius;
@@ -1346,7 +1554,7 @@ export default function App() {
           }
 
           const dKopos = Math.hypot(px - dog.x, pz - dog.z);
-          if (dKopos < 3.6 && py < 1.35) {
+          if (!hiddenInBush && dKopos < 3.6 && py < 1.35) {
             const look = Math.atan2(px - dog.x, pz - dog.z);
             let dy = look - dog.yaw;
             dy = Math.atan2(Math.sin(dy), Math.cos(dy));
@@ -1358,7 +1566,7 @@ export default function App() {
             dog.yaw += dy * Math.min(1, dt * 8);
           }
 
-          if (dog.pushCooldown <= 0 && py < 1.25 && dKopos < 1.85) {
+          if (!hiddenInBush && dog.pushCooldown <= 0 && py < 1.25 && dKopos < 1.85) {
             dog.pushCooldown = 1.45;
             dog.lungeTimer = 0.35;
             applyKnockback(dog.x, dog.z, 8.2, 2.2);
@@ -1552,12 +1760,19 @@ export default function App() {
       for (const ek of world.playground.extraKids) {
         if (ek.tumbleTimer > 0) {
           ek.tumbleTimer -= dt;
-          ek.tumbleAngle += (1 - ek.tumbleAngle) * Math.min(1, dt * 12);
-          ek.group.rotation.x = -ek.tumbleAngle * (Math.PI * 0.48);
-          ek.group.position.set(ek.x, ek.baseY + 0.14, ek.z);
+          ek.tumbleAge += dt;
+          const b = computeKidBounce(ek.tumbleAge, ek.tumbleTimer, ek.baseY, ek.x, ek.z, ek.bouncePlayed);
+          if (b.hitBounce) {
+            ek.bouncePlayed = true;
+            playKidBounce();
+            spawnBurst(ek.x, ek.baseY + 0.14, ek.z, 0xe8d9be, 6, 1.5, 0.35, 0.85);
+          }
+          ek.group.position.set(ek.x, b.y, ek.z);
+          ek.group.rotation.x = b.rotX;
+          ek.group.rotation.z = b.rotZ * ek.rollDir;
         } else {
-          ek.tumbleAngle += (0 - ek.tumbleAngle) * Math.min(1, dt * 9);
-          ek.group.rotation.x = -ek.tumbleAngle * (Math.PI * 0.48);
+          ek.group.rotation.x += (0 - ek.group.rotation.x) * Math.min(1, dt * 10);
+          ek.group.rotation.z += (0 - ek.group.rotation.z) * Math.min(1, dt * 10);
           ek.angle += ek.speed * dt;
           ek.x = ek.centerX + Math.cos(ek.angle) * ek.radius;
           ek.z = ek.centerZ + Math.sin(ek.angle) * ek.radius;
@@ -1569,6 +1784,9 @@ export default function App() {
 
           if (Math.abs(py - ek.baseY) < 1.25 && Math.hypot(px - ek.x, pz - ek.z) < 1.05) {
             ek.tumbleTimer = 2.8;
+            ek.tumbleAge = 0;
+            ek.bouncePlayed = false;
+            ek.rollDir = Math.random() > 0.5 ? 1 : -1;
             const wasCounted = ek.knockedOnce;
             ek.knockedOnce = true;
             playKidTumble();
@@ -1699,6 +1917,8 @@ export default function App() {
       });
       world.neva.infoSprite.position.y = 1.48 + Math.sin(t * 2.2) * 0.06;
 
+      updateHidingBushes(dt, t);
+      updateBreakables(dt);
       updateFountain(t);
       updatePlayground(dt, t);
       updateTrashCans(dt);
@@ -1770,6 +1990,14 @@ export default function App() {
             }
           }
           if (nearby.type === 'none') {
+            for (const bp of world.breakables) {
+              if (!bp.broken && Math.abs(p.y - bp.y) < 1.2 && Math.hypot(p.x - bp.x, p.z - bp.z) < 1.8) {
+                nearby = { type: 'breakable', id: bp.id, label: 'Romper objeto (F)' };
+                break;
+              }
+            }
+          }
+          if (nearby.type === 'none') {
             for (const can of world.trashCans) {
               if (!can.knocked && p.y < 1.15 && Math.hypot(p.x - can.x, p.z - can.z) < 2.15) {
                 nearby = {
@@ -1787,10 +2015,11 @@ export default function App() {
         const outerDown = world.trashCans.filter((c) => c.zone === 'outer' && c.knocked).length;
         const candiesDelivered = world.families.filter((f) => f.candyTaken).length;
         const kidsKnocked = getKnockedKidsCount();
+        const propsBroken = world.breakables.filter((b) => b.broken).length;
         const dovesCaught = world.doves.filter((d) => d.caught).length;
         const bonesCollected = world.stars.filter((s) => s.collected).length;
         const anyCaretakerChasing = world.caretakers.some((c) => c.chasingKopos);
-        const anyParentChasing = world.families.some((f) => f.parentState === 'chasing');
+        const anyParentChasing = world.families.some((f) => f.parentState === 'chasing' && !hiddenInBush);
         const alertText = anyDogChasing
           ? carriedCandyFamilyId !== null
             ? '¡Los perros van por el dulce!'
@@ -1811,6 +2040,8 @@ export default function App() {
           kidsKnocked,
           kidsTotal: totalKids,
           kidsWon,
+          propsBroken,
+          propsTotal: totalProps,
           dovesCaught,
           midnaAccepted,
           bonesCollected,
@@ -1819,6 +2050,7 @@ export default function App() {
           carriedLabel:
             carriedCandyFamilyId !== null ? 'Dulce → Neva' : heldItem ? heldItem.label : null,
           carryingCandy: carriedCandyFamilyId !== null,
+          hiddenInBush,
           nearby,
           alertText,
           toast: toastMsg,
@@ -1879,7 +2111,7 @@ export default function App() {
       <div ref={mountRef} className="h-full w-full" />
 
       {/* Compact top-left progress HUD */}
-      <div className="pointer-events-none fixed top-3 left-3 flex max-w-[68vw] flex-wrap items-center gap-1.5 text-[12px] font-semibold text-[#1d2b3a]">
+      <div className="pointer-events-none fixed top-3 left-3 flex max-w-[70vw] flex-wrap items-center gap-1.5 text-[12px] font-semibold text-[#1d2b3a]">
         <div className="flex items-center gap-1 rounded-full bg-[#fffaf0]/92 px-2.5 py-1 shadow-sm">
           <Bone className="h-3.5 w-3.5 fill-[#fff0c4] text-[#b88614]" />
           <span>
@@ -1908,6 +2140,18 @@ export default function App() {
           <Feather className="h-3.5 w-3.5 text-[#6f3991]" />
           <span>{hud.dovesCaught >= 3 ? 'Tórtolas ✓' : `Tórtolas ${hud.dovesCaught}/3`}</span>
         </div>
+        <div className="flex items-center gap-1 rounded-full bg-[#fffaf0]/92 px-2.5 py-1 shadow-sm">
+          <Hammer className="h-3.5 w-3.5 text-[#9c4b2e]" />
+          <span>
+            {hud.propsBroken}/{hud.propsTotal}
+          </span>
+        </div>
+        {hud.hiddenInBush && (
+          <div className="flex items-center gap-1 rounded-full bg-[#2f7553] px-2.5 py-1 text-white shadow-sm">
+            <EyeOff className="h-3.5 w-3.5" />
+            <span>Escondido</span>
+          </div>
+        )}
         {hud.carriedLabel && (
           <div
             className={`flex items-center gap-1 rounded-full px-2.5 py-1 shadow-sm ${
@@ -1952,7 +2196,7 @@ export default function App() {
             if (next) playNevaGreet();
           }}
           aria-label="Información de Neva"
-          className="flex h-9 items-center gap-1 rounded-full bg-[#2b6b9e] px-3 text-[12px] font-semibold text-white shadow-sm"
+          className="flex h-9 items-center gap-1 rounded-full bg-[#265fa8] px-3 text-[12px] font-semibold text-white shadow-sm"
         >
           <Info className="h-3.5 w-3.5" />
           <span>Neva</span>
@@ -2007,7 +2251,7 @@ export default function App() {
               final.»
             </p>
             <div className="rounded-xl bg-[#f4ecf9] p-3 text-[12px] space-y-1">
-              <div>• <b>Oeste:</b> a la izquierda de la iglesia grande.</div>
+              <div>• <b>Oeste:</b> a la izquierda de la iglesia blanca con azul.</div>
               <div>• <b>Este:</b> detrás del área de juegos infantiles.</div>
               <div>• <b>Sur:</b> cruzando el muro bajo hacia el lado sur.</div>
             </div>
@@ -2034,7 +2278,7 @@ export default function App() {
           <div className="mb-3 flex items-start justify-between gap-2">
             <div>
               <h2 className="text-lg font-bold text-[#1d2b3a]">Neva · Centro de Información</h2>
-              <p className="text-xs text-[#6e5c47]">Descansando a los pies de la iglesia de Pisco Elqui</p>
+              <p className="text-xs text-[#6e5c47]">Descansando a los pies de la iglesia blanca y azul</p>
             </div>
             <button
               type="button"
@@ -2057,31 +2301,34 @@ export default function App() {
               </p>
               <p className="text-[#4a3e30]">
                 {hud.outerWon ? '✓ ' : '• '}
-                <b>Botes Jardín ({hud.outerDown}/8):</b> los <b>botes grandes</b> (franja dorada) retrasan más a los
-                cuidadores.
+                <b>Botes Jardín ({hud.outerDown}/8):</b> entre los <b>dos anillos de jardines</b>; los grandes retrasan
+                más a los cuidadores.
               </p>
               <p className="text-[#4a3e30]">
                 {hud.candyWon ? '✓ ' : '• '}
                 <b>3 Dulces ({hud.candiesDelivered}/3):</b> roba las <b>2 cosas</b> de cada banca y llévale el dulce{' '}
-                <b>a Neva</b> aquí en la iglesia. ¡Los perros te persiguen para quitarte el dulce o botar lo que robaste!
+                <b>a Neva</b>. ¡Puedes <b>esconderte en los arbustos</b> (con anillo verde) para despistar a los perros!
               </p>
               <p className="text-[#4a3e30]">
                 {hud.kidsWon ? '✓ ' : '• '}
-                <b>Todos los Niños ({hud.kidsKnocked}/{hud.kidsTotal}):</b> bota a todos los niños. ¡Algunos están
-                escondidos detrás de las casas, tras la iglesia y en el techo!
+                <b>Todos los Niños ({hud.kidsKnocked}/{hud.kidsTotal}):</b> bota a todos (¡algunos están escondidos
+                tras las casas, tras la iglesia y en el techo!).
               </p>
               <p className="text-[#4a3e30]">
                 {hud.dovesCaught >= 3 ? '✓ ' : '• '}
-                <b>3 Tórtolas de Parkour ({hud.dovesCaught}/3):</b> habla con <b>Midna</b> (en el jacarandá junto al
-                pasillo sur) y persíguelas hasta el final de cada parkour.
+                <b>3 Tórtolas ({hud.dovesCaught}/3):</b> habla con <b>Midna</b> en el jacarandá.
+              </p>
+              <p className="text-[#4a3e30]">
+                • <b>Objetos ({hud.propsBroken}/{hud.propsTotal}):</b> ¡rompe maceteros, cajas y cántaros de greda por
+                toda la plaza!
               </p>
             </div>
 
             <div className="rounded-xl bg-[#eef4f8] p-3">
               <div className="mb-0.5 font-bold text-[#1d2b3a]">Controles</div>
               <p className="text-[#33485a]">
-                Joystick / WASD / Flechas · Correr (Shift) · Doble salto (Espacio x2, ¡salta el muro bajo!) · Cámara
-                (arrastrar o Q/E) · Acción (F o botón inferior).
+                Joystick / WASD / Flechas · Correr (Shift) · Doble salto (Espacio x2) · Cámara (arrastrar o Q/E) ·
+                Acción (F o botón inferior).
               </p>
             </div>
           </div>
@@ -2100,7 +2347,7 @@ export default function App() {
                 ? 'bg-[#d43f8d]'
                 : hud.nearby.type === 'midna'
                   ? 'bg-[#6f3991]'
-                  : 'bg-[#2b6b9e]'
+                  : 'bg-[#265fa8]'
           }`}
         >
           {hud.nearby.label}
