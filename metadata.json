@@ -1,0 +1,6 @@
+{
+  "name": "Kopos corre en el valle",
+  "description": "Un pequeño juego 3D low poly donde un perro blanco y gordito llamado Kopos corre por una plaza en un valle. Se controla con joystick táctil, flechas o WASD.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

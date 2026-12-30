@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,user-scalable=no">
+<title>Kopos corre en el valle</title>
+<meta name="claude:search" content="Un pequeño juego 3D low poly donde un perro blanco y gordito llamado Kopos corre por una plaza en un valle. Se controla con joystick táctil, flechas o WASD.">
+<style>
+html,body{margin:0;height:100%;overflow:hidden;background:#8fc7ee;font-family:system-ui,sans-serif;touch-action:none}
+canvas{display:block}
+#info{position:fixed;top:10px;left:10px;right:10px;color:#1d2b3a;font-size:14px;pointer-events:none}
+#joy{position:fixed;left:24px;bottom:32px;width:120px;height:120px;border-radius:50%;background:#0003}
+button{position:fixed;right:20px;width:76px;height:76px;border-radius:50%;border:0;background:#fffc;font:600 14px system-ui;color:#1d2b3a;touch-action:none;user-select:none;-webkit-user-select:none}
+#jump{bottom:32px}#run{bottom:122px}#run.on{background:#ffb13b}
+#knob{position:absolute;left:35px;top:35px;width:50px;height:50px;border-radius:50%;background:#fff}
+</style>
+</head>
+<body>
+<div id="info"><b>Kopos</b> · círculo: moverse · arrastra la pantalla: girar cámara · teclado: WASD, Q/E, Shift, espacio</div>
+<div id="joy"><div id="knob"></div></div>
+<button id="run">Correr</button><button id="jump">Saltar</button>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const scene=new THREE.Scene();
+scene.background=new THREE.Color(0x8fc7ee);
+scene.fog=new THREE.Fog(0x8fc7ee,35,80);
+const cam=new THREE.PerspectiveCamera(55,innerWidth/innerHeight,.1,200);
+const ren=new THREE.WebGLRenderer({antialias:true});
+ren.setPixelRatio(Math.min(devicePixelRatio,2));
+ren.setSize(innerWidth,innerHeight);
+ren.shadowMap.enabled=true;
+document.body.appendChild(ren.domElement);
+addEventListener('resize',()=>{cam.aspect=innerWidth/innerHeight;cam.updateProjectionMatrix();ren.setSize(innerWidth,innerHeight)});
+
+scene.add(new THREE.HemisphereLight(0xffffff,0x8a7a60,.75));
+const sun=new THREE.DirectionalLight(0xfff1d6,.7);
+sun.position.set(12,20,8);sun.castShadow=true;
+Object.assign(sun.shadow.camera,{left:-30,right:30,top:30,bottom:-30});
+sun.shadow.mapSize.set(1024,1024);
+scene.add(sun);
+
+function mesh(geo,color,x,y,z,parent=scene){
+  const m=new THREE.Mesh(geo,new THREE.MeshLambertMaterial({color,flatShading:true}));
+  m.position.set(x,y,z);m.castShadow=true;m.receiveShadow=true;parent.add(m);return m;
+}
+const box=(w,h,d)=>new THREE.BoxGeometry(w,h,d);
+const ball=r=>new THREE.SphereGeometry(r,10,8);
+const cone=(r,h,s=6)=>new THREE.ConeGeometry(r,h,s);
+
+// Escenario de prueba (no es el mapa real)
+mesh(box(70,1,70),0xc9b285,0,-.5,0);
+mesh(box(18,.1,18),0xd9cbb0,0,.01,0);
+mesh(new THREE.CylinderGeometry(1.8,2,.6,12),0x9aa5ad,0,.3,0);
+mesh(new THREE.CylinderGeometry(1.5,1.5,.1,12),0x4aa6d6,0,.62,0);
+for(const [x,z] of [[-8,-8],[8,-8],[-8,8],[8,8],[-13,0],[13,0],[0,13],[-18,12],[18,-12],[16,15]]){
+  mesh(new THREE.CylinderGeometry(.25,.35,2,6),0x7a5332,x,1,z);
+  mesh(ball(1.5),0x4f8a3c,x,2.9,z);
+}
+// Terraza y escalera alta
+mesh(box(14,3,11),0xa89a86,0,1.5,-18.5);
+for(let i=0;i<10;i++) mesh(box(6,.3*(i+1),.4),i%2?0xcfc4b2:0xb9ad99,0,.15*(i+1),-9.2-.4*i);
+for(const sx of[-3.25,3.25]) for(let i=0;i<5;i++) mesh(box(.3,1.1,.3),0xf4efe2,sx,.6*i+.75,-9.4-.8*i);
+for(const sx of[-5,5]) mesh(box(4,.6,.2),0xf4efe2,sx,3.3,-13.1);
+// Iglesia
+mesh(box(6,3.5,6),0xf2c14e,0,4.75,-19.5);
+const roof=mesh(cone(4.4,1.8,4),0xa8382b,0,7.4,-19.5);roof.rotation.y=Math.PI/4;
+mesh(box(2.4,4,2),0xf2c14e,0,5,-16);
+mesh(box(2.7,.25,2.3),0xa8382b,0,7.1,-16);
+mesh(new THREE.CylinderGeometry(.9,.9,2,8),0xf2c14e,0,8.2,-16);
+mesh(cone(1.15,.5,8),0xa8382b,0,9.4,-16);
+mesh(new THREE.CylinderGeometry(.55,.55,1,8),0xf2c14e,0,10,-16);
+mesh(cone(.75,1.6,8),0xa8382b,0,11.3,-16);
+mesh(box(.1,.8,.1),0xf4efe2,0,12.4,-16);mesh(box(.45,.1,.1),0xf4efe2,0,12.5,-16);
+mesh(box(1,1.8,.1),0x6b3b25,0,3.9,-14.95);
+mesh(ball(.4),0xf4efe2,0,8.3,-15.15).scale.z=.2;
+// Senderos, pileta, bancas y faroles
+mesh(box(2.4,.04,18),0xb9785a,0,.08,0);mesh(box(18,.04,2.4),0xb9785a,0,.09,0);
+mesh(new THREE.CylinderGeometry(.25,.35,1.4,8),0x9aa5ad,0,1.2,0);
+mesh(new THREE.CylinderGeometry(.8,.4,.25,10),0x9aa5ad,0,1.95,0);
+for(const x of[-.28,.28]){mesh(cone(.22,.7,6),0x66727a,x,2.4,0);mesh(ball(.16),0x66727a,x,2.85,0)}
+for(const [x,z,r] of[[-4.5,1.8,0],[4.5,-1.8,0],[-1.8,-5,1],[1.8,5,1]]){
+  const g=new THREE.Group();g.position.set(x,0,z);g.rotation.y=r*Math.PI/2;scene.add(g);
+  mesh(box(2,.15,.6),0x8a5a33,0,.5,0,g);mesh(box(2,.5,.12),0x8a5a33,0,.85,z>0&&!r||x>0&&r?.3:-.3,g);
+  for(const k of[-.8,.8]) mesh(box(.15,.5,.5),0x333333,k,.25,0,g);
+}
+for(const [x,z] of[[-3,-3],[3,-3],[-3,3],[3,3]]){
+  mesh(new THREE.CylinderGeometry(.07,.1,2.6,6),0x2e2e2e,x,1.3,z);mesh(ball(.25),0xffe9a8,x,2.75,z);
+}
+// Casas de adobe y destilería alrededor
+function casa(x,z,w,d,c){mesh(box(w,2.6,d),c,x,1.3,z);mesh(box(w+.6,.35,d+.6),0x8a4a32,x,2.75,z);
+  mesh(box(.1,1.6,.9),0x5a3520,x-Math.sign(x)*(w/2+.05),.8,z)}
+casa(-15,-5,4,5,0xd9a37a);casa(-15,5,4,5,0x9fb8c4);casa(15,-6,4,5,0xe8d3a8);casa(16,4,6,9,0xb5563c);
+for(let i=0;i<22;i++){
+  const a=i/22*Math.PI*2,h=12+(i*7%9);
+  mesh(cone(9,h,5),i%2?0xa07a56:0x8c6a4c,Math.cos(a)*42,h/2-1,Math.sin(a)*42);
+}
+
+// Kopos
+const kopos=new THREE.Group();scene.add(kopos);
+const body=new THREE.Group();body.position.y=.8;kopos.add(body);
+const W=0xfdfbf5,K=0x1c1c1c;
+mesh(ball(.6),W,0,0,0,body).scale.set(1,.92,1.3);
+const head=new THREE.Group();head.position.set(0,.45,.72);body.add(head);
+mesh(ball(.42),W,0,0,0,head);
+mesh(ball(.22),W,0,-.1,.34,head).scale.set(1,.8,1);
+mesh(ball(.08),K,0,-.04,.55,head);
+for(const s of[-1,1]){
+  mesh(ball(.055),K,s*.17,.1,.38,head);
+  const ear=mesh(ball(.2),0xc9955c,s*.4,0,-.02,head);ear.scale.set(.55,1.55,.85);ear.rotation.z=s*.3;
+  mesh(ball(.13),0xdcb483,s*.25,.27,0,head).scale.set(1.2,.6,1);
+}
+const tongue=mesh(box(.12,.04,.2),0xe8737d,0,-.25,.44,head);
+const tail=new THREE.Group();tail.position.set(0,.2,-.7);body.add(tail);
+mesh(ball(.2),W,0,.14,-.08,tail);
+mesh(ball(.17),W,0,.3,-.18,tail);
+for(const [x,y,z,r] of[[0,-.12,.62,.34],[-.36,-.05,.3,.3],[.36,-.05,.3,.3],[-.34,0,-.38,.32],[.34,0,-.38,.32],[0,.22,-.35,.36]])
+  mesh(ball(r),W,x,y,z,body);
+const legs=[];
+for(const [x,z] of[[-.32,.45],[.32,.45],[-.32,-.45],[.32,-.45]]){
+  const p=new THREE.Group();p.position.set(x,.5,z);kopos.add(p);
+  mesh(new THREE.CylinderGeometry(.14,.12,.45,6),W,0,-.22,0,p);
+  mesh(ball(.14),W,0,-.42,.05,p).scale.y=.6;
+  legs.push(p);
+}
+kopos.position.set(0,0,6);
+
+// La compañera de Kopos, durmiendo
+const C=0xf0e4cc,SX=5,SZ=4;
+const nap=new THREE.Group();nap.position.set(SX,0,SZ);nap.rotation.y=-.7;scene.add(nap);
+const chest=new THREE.Group();chest.position.y=.4;nap.add(chest);
+mesh(ball(.62),C,0,0,0,chest).scale.set(1,.68,1.35);
+for(const [x,y,z,r] of[[.3,-.05,.35,.3],[-.32,-.02,-.3,.34],[.25,0,-.45,.3],[-.2,.02,.4,.3]]) mesh(ball(r),C,x,y,z,chest).scale.y=.75;
+const h2=new THREE.Group();h2.position.set(0,.3,.92);nap.add(h2);
+mesh(ball(.36),C,0,0,0,h2).scale.y=.85;
+mesh(ball(.19),C,0,-.08,.29,h2).scale.set(1,.75,1.1);
+mesh(ball(.065),K,0,-.04,.51,h2);
+for(const s of[-1,1]){
+  mesh(box(.11,.025,.02),0x6b5844,s*.14,.07,.34,h2);
+  const e=mesh(ball(.17),0xe0c493,s*.34,-.02,-.02,h2);e.scale.set(.55,1.4,.85);e.rotation.z=s*.4;
+  mesh(ball(.14),C,s*.25,.11,1.05,nap).scale.set(1,.7,1.7);
+}
+mesh(ball(.16),C,.45,.14,-.85,nap).scale.set(2,.8,1);
+const zc=document.createElement('canvas');zc.width=zc.height=64;
+const g=zc.getContext('2d');g.font='bold 52px sans-serif';g.fillStyle='#fff';g.strokeStyle='#345';g.lineWidth=5;g.strokeText('z',16,48);g.fillText('z',16,48);
+const zt=new THREE.CanvasTexture(zc);
+const zs=[0,1,2].map(()=>{const p=new THREE.Sprite(new THREE.SpriteMaterial({map:zt,transparent:true}));scene.add(p);return p});
+
+const keys={};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=1;if(e.key.startsWith('Arrow'))e.preventDefault()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=0);
+addEventListener('blur',()=>{for(const k in keys)keys[k]=0});
+const joy=document.getElementById('joy'),knob=document.getElementById('knob');
+let jx=0,jz=0,pid=null;
+function drag(e){
+  const r=joy.getBoundingClientRect();
+  let x=(e.clientX-r.left-60)/45,y=(e.clientY-r.top-60)/45;
+  const l=Math.hypot(x,y);if(l>1){x/=l;y/=l}
+  jx=x;jz=y;knob.style.transform=`translate(${x*35}px,${y*35}px)`;
+}
+joy.addEventListener('pointerdown',e=>{pid=e.pointerId;joy.setPointerCapture(pid);drag(e)});
+joy.addEventListener('pointermove',e=>{if(e.pointerId===pid)drag(e)});
+for(const t of['pointerup','pointercancel'])joy.addEventListener(t,()=>{pid=null;jx=jz=0;knob.style.transform=''});
+
+function ground(x,z){
+  if(Math.abs(x)<7&&z<=-13&&z>-24) return 3;
+  if(Math.abs(x)<3&&z<=-9&&z>-13) return .3*Math.min(10,Math.floor((-9-z)/.4)+1);
+  return 0;
+}
+let yaw=0,pitch=.5,vy=0,air=false,running=false,cid=null,lx=0,ly=0;
+const cv=ren.domElement;
+cv.addEventListener('pointerdown',e=>{cid=e.pointerId;lx=e.clientX;ly=e.clientY;cv.setPointerCapture(cid)});
+cv.addEventListener('pointermove',e=>{if(e.pointerId!==cid)return;yaw-=(e.clientX-lx)*.008;pitch=Math.max(.15,Math.min(1.2,pitch+(e.clientY-ly)*.005));lx=e.clientX;ly=e.clientY});
+for(const t of['pointerup','pointercancel'])cv.addEventListener(t,()=>cid=null);
+const jumpNow=()=>{if(!air){vy=7.5;air=true}};
+document.getElementById('jump').addEventListener('pointerdown',jumpNow);
+document.getElementById('run').addEventListener('pointerdown',e=>{running=!running;e.target.classList.toggle('on',running)});
+addEventListener('keydown',e=>{if(e.code==='Space'){e.preventDefault();if(!e.repeat)jumpNow()}});
+
+const clock=new THREE.Clock();let phase=0;
+function loop(){
+  const dt=Math.min(clock.getDelta(),.05),t=clock.elapsedTime;
+  yaw+=((keys.q?1:0)-(keys.e?1:0))*2*dt;
+  const ix=jx+(keys.d||keys.arrowright?1:0)-(keys.a||keys.arrowleft?1:0);
+  const iz=jz+(keys.s||keys.arrowdown?1:0)-(keys.w||keys.arrowup?1:0);
+  const x=ix*Math.cos(yaw)+iz*Math.sin(yaw),z=-ix*Math.sin(yaw)+iz*Math.cos(yaw);
+  const len=Math.hypot(x,z),sp=Math.min(len,1),fast=running||keys.shift;
+  const p=kopos.position;
+  if(sp>.1){
+    const v=(fast?9:4)*sp*dt;
+    const free=(a,b)=>ground(a,b)-p.y<=.45&&(Math.hypot(a,b)>2.6||p.y>.7)&&!(Math.abs(a)<3.4&&b<-14.6&&b>-22.9)&&Math.hypot(a,b)<30&&Math.hypot(a-SX,b-SZ)>1.8;
+    const nx=p.x+x/len*v,nz=p.z+z/len*v;
+    if(free(nx,p.z))p.x=nx;
+    if(free(p.x,nz))p.z=nz;
+    let d=Math.atan2(x,z)-kopos.rotation.y;
+    d=Math.atan2(Math.sin(d),Math.cos(d));
+    kopos.rotation.y+=d*Math.min(1,dt*12);
+    phase+=dt*(fast?18:11)*sp;
+  }
+  // gravedad (la pileta también sirve de piso al caer encima)
+  const floor=Math.max(ground(p.x,p.z),Math.hypot(p.x,p.z)<2?.65:0);
+  vy-=20*dt;p.y+=vy*dt;
+  if(p.y<=floor){p.y=floor;vy=0;air=false}else if(p.y-floor>.35)air=true;
+  const run=sp>.1?1:0;
+  legs.forEach((l,i)=>l.rotation.x=run*Math.sin(phase+(i<2?0:Math.PI)+(i%2)*.35)*.85);
+  body.position.y=.8+(run?Math.abs(Math.sin(phase))*.16:Math.sin(t*3)*.02);
+  body.rotation.x=run*Math.sin(phase)*.07;
+  tail.rotation.y=Math.sin(t*(run?14:7))*.6;
+  tongue.visible=!!run;
+  chest.scale.y=1+Math.sin(t*1.8)*.06;
+  zs.forEach((p,i)=>{const k=(t*.35+i/3)%1;p.position.set(SX-.4+k*.9,1+k*1.6,SZ+.6);p.scale.setScalar(.3+k*.4);p.material.opacity=1-k});
+  const h=Math.cos(pitch)*9,cx=p.x+Math.sin(yaw)*h,cz=p.z+Math.cos(yaw)*h;
+  cam.position.set(cx,Math.max(p.y+Math.sin(pitch)*9,ground(cx,cz)+1),cz);
+  cam.lookAt(p.x,p.y+.8,p.z);
+  ren.render(scene,cam);
+  requestAnimationFrame(loop);
+}
+const start=d=>{if(d&&d.x!==undefined)kopos.position.set(d.x,ground(d.x,d.z),d.z);loop()};
+window.claude?.hot?.snapshot(()=>({x:kopos.position.x,z:kopos.position.z}));
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+</script>
+</body>
+</html>
