@@ -7,6 +7,8 @@ export interface KoposRig {
   tail: THREE.Group;
   tongue: THREE.Mesh;
   legs: THREE.Group[];
+  copHat: THREE.Group;
+  robberMask: THREE.Group;
 }
 
 // Colors sampled from the reference photo of Kopos
@@ -498,7 +500,30 @@ export function buildKopos(scene: THREE.Scene): KoposRig {
     legs.push(p);
   }
 
+  // Toggleable Cops & Robbers accessories on Kopos's head (hidden outside mini-game!)
+  const copHat = new THREE.Group();
+  copHat.position.set(0, 0.34, 0.02);
+  copHat.visible = false;
+  head.add(copHat);
+  add(new THREE.CylinderGeometry(0.27, 0.25, 0.14, 12), 0x2f5335, 0, 0.06, 0, copHat);
+  add(new THREE.CylinderGeometry(0.32, 0.28, 0.07, 12), 0x3b6642, 0, 0.15, -0.02, copHat);
+  add(new THREE.CylinderGeometry(0.265, 0.265, 0.045, 12), 0x1a1e1c, 0, 0.02, 0, copHat);
+  const brim = add(new THREE.BoxGeometry(0.36, 0.032, 0.2), 0x121414, 0, -0.01, 0.22, copHat);
+  brim.rotation.x = 0.2;
+  add(new THREE.SphereGeometry(0.048, 6, 5), 0xe6b64c, 0, 0.11, 0.25, copHat);
+
+  const robberMask = new THREE.Group();
+  robberMask.position.set(0, 0.08, 0.31);
+  robberMask.visible = false;
+  head.add(robberMask);
+  add(new THREE.BoxGeometry(0.56, 0.15, 0.08), 0x18181b, 0, 0, 0, robberMask);
+  for (const s of [-1, 1]) {
+    add(new THREE.BoxGeometry(0.06, 0.05, 0.56), 0x18181b, s * 0.32, 0, -0.25, robberMask);
+  }
+  const knotTail = add(new THREE.BoxGeometry(0.18, 0.06, 0.06), 0x18181b, 0.05, 0, -0.52, robberMask);
+  knotTail.rotation.z = -0.35;
+
   kopos.position.set(0, 0, 6);
 
-  return { kopos, body, head, tail, tongue, legs };
+  return { kopos, body, head, tail, tongue, legs, copHat, robberMask };
 }
